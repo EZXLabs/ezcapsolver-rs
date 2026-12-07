@@ -460,3 +460,45 @@ fn a_throttled_poll_is_retried_instead_of_failing_the_task()
     ready.assert();
     Ok(())
 }
+
+/// A redirect is reported rather than followed: following one would hand the
+/// client key, and on a 307 or 308 the whole body, to whichever host it names.
+#[test]
+fn redirects_are_reported_rather_than_followed()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    for status in [301_u16, 302, 303, 307, 308] {
+        let mut elsewhere = Server::new();
+        let followed: Vec<_> = ["GET", "POST"]
+            .into_iter()
+            .map(|method| {
+                elsewhere
+                    .mock(method, "/collect")
+                    .with_status(200)
+                    .with_header("content-type", "application/json")
+                    .with_body(r#"{"errorId":0,"balance":12.5}"#)
+                    .expect(0)
+                    .create()
+            })
+            .collect();
+        let mut server = Server::new();
+        server
+            .mock("POST", "/getBalance")
+            .with_status(usize::from(status))
+            .with_header("location", &format!("{}/collect", elsewhere.url()))
+            .create();
+        let client = EzCapSolverClient::with_config(
+            ClientConfig::default()
+                .with_client_key("client-key")
+                .with_base_urls(server.url(), server.url()),
+        )?;
+
+        let Err(Error::EzError(api_error)) = client.balance() else {
+            return Err(std::io::Error::other(format!("HTTP {status} was not reported")).into());
+        };
+        assert_eq!(api_error.http_status, status);
+        for mock in followed {
+            mock.assert();
+        }
+    }
+    Ok(())
+}

@@ -1124,3 +1124,42 @@ async fn an_api_error_while_waiting_keeps_its_own_identifier_field()
     result_mock.assert_async().await;
     Ok(())
 }
+
+/// A redirect is reported rather than followed: following one would hand the
+/// client key, and on a 307 or 308 the whole body, to whichever host it names.
+#[tokio::test]
+async fn redirects_are_reported_rather_than_followed()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    for status in [301_u16, 302, 303, 307, 308] {
+        let mut elsewhere = Server::new_async().await;
+        let mut followed = Vec::new();
+        for method in ["GET", "POST"] {
+            let mock = elsewhere
+                .mock(method, "/collect")
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body(r#"{"errorId":0,"balance":12.5}"#)
+                .expect(0)
+                .create_async()
+                .await;
+            followed.push(mock);
+        }
+        let mut server = Server::new_async().await;
+        server
+            .mock("POST", "/getBalance")
+            .with_status(usize::from(status))
+            .with_header("location", &format!("{}/collect", elsewhere.url()))
+            .create_async()
+            .await;
+        let client = test_client(ClientConfig::default(), &server)?;
+
+        let Err(Error::EzError(api_error)) = client.balance().await else {
+            return Err(std::io::Error::other(format!("HTTP {status} was not reported")).into());
+        };
+        assert_eq!(api_error.http_status, status);
+        for mock in followed {
+            mock.assert_async().await;
+        }
+    }
+    Ok(())
+}
