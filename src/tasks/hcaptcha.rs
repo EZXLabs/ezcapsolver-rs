@@ -1,9 +1,11 @@
+use std::fmt;
+
 use serde::Serialize;
 
 use super::ExtraFields;
 
 /// HCaptcha token task.
-#[derive(Debug, Clone, Serialize, Default, bon::Builder)]
+#[derive(Clone, Serialize, Default, bon::Builder)]
 #[builder(on(String, into))]
 #[serde(remote = "Self", rename_all = "camelCase")]
 pub struct HcaptchaTask {
@@ -31,6 +33,33 @@ pub struct HcaptchaTask {
     #[serde(skip)]
     #[builder(default)]
     pub extra: ExtraFields,
+}
+
+/// Hides the proxy, whose URL usually carries a username and password.
+impl fmt::Debug for HcaptchaTask {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured in full, so a field added to the model cannot silently
+        // drop out of this output.
+        let Self {
+            website_url,
+            website_key,
+            lang,
+            proxy,
+            invisible,
+            rq_data,
+            extra,
+        } = self;
+        formatter
+            .debug_struct("HcaptchaTask")
+            .field("website_url", website_url)
+            .field("website_key", website_key)
+            .field("lang", lang)
+            .field("proxy", &proxy.as_ref().map(|_| "[REDACTED]"))
+            .field("invisible", invisible)
+            .field("rq_data", rq_data)
+            .field("extra", extra)
+            .finish()
+    }
 }
 
 /// HCaptcha image classification task.

@@ -1,9 +1,11 @@
+use std::fmt;
+
 use serde::Serialize;
 
 use super::ExtraFields;
 
 /// FunCaptcha token task.
-#[derive(Debug, Clone, Serialize, Default, bon::Builder)]
+#[derive(Clone, Serialize, Default, bon::Builder)]
 #[builder(on(String, into))]
 #[serde(remote = "Self", rename_all = "camelCase")]
 pub struct FunCaptchaTask {
@@ -39,6 +41,33 @@ pub struct FunCaptchaTask {
     #[serde(skip)]
     #[builder(default)]
     pub extra: ExtraFields,
+}
+
+/// Hides the proxy, whose URL usually carries a username and password.
+impl fmt::Debug for FunCaptchaTask {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured in full, so a field added to the model cannot silently
+        // drop out of this output.
+        let Self {
+            website_url,
+            website_key,
+            data,
+            api_js_subdomain,
+            proxy,
+            cn,
+            extra,
+        } = self;
+        formatter
+            .debug_struct("FunCaptchaTask")
+            .field("website_url", website_url)
+            .field("website_key", website_key)
+            .field("data", data)
+            .field("api_js_subdomain", api_js_subdomain)
+            .field("proxy", &proxy.as_ref().map(|_| "[REDACTED]"))
+            .field("cn", cn)
+            .field("extra", extra)
+            .finish()
+    }
 }
 
 /// FunCaptcha image classification task.

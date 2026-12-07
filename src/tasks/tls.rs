@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -23,7 +23,7 @@ pub enum TlsHttpMethod {
 }
 
 /// TLS forwarding task.
-#[derive(Debug, Clone, Serialize, Default, bon::Builder)]
+#[derive(Clone, Serialize, Default, bon::Builder)]
 #[builder(on(String, into))]
 #[serde(remote = "Self")]
 pub struct TlsForwardTask {
@@ -56,4 +56,37 @@ pub struct TlsForwardTask {
     #[serde(skip)]
     #[builder(default)]
     pub extra: ExtraFields,
+}
+
+/// Hides the proxy, whose URL usually carries a username and password.
+impl fmt::Debug for TlsForwardTask {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured in full, so a field added to the model cannot silently
+        // drop out of this output.
+        let Self {
+            tls_type,
+            proxy,
+            method,
+            url,
+            headers,
+            headers_order,
+            cookies,
+            body,
+            body_raw,
+            extra,
+        } = self;
+        formatter
+            .debug_struct("TlsForwardTask")
+            .field("tls_type", tls_type)
+            .field("proxy", &super::redacted_proxy(proxy))
+            .field("method", method)
+            .field("url", url)
+            .field("headers", headers)
+            .field("headers_order", headers_order)
+            .field("cookies", cookies)
+            .field("body", body)
+            .field("body_raw", body_raw)
+            .field("extra", extra)
+            .finish()
+    }
 }

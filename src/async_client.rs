@@ -73,6 +73,11 @@ impl AsyncEzCapSolverClient {
     /// custom TLS setup. [`ClientConfig::proxy`] and [`ClientConfig::user_agent`]
     /// are **not** applied to it — the supplied client brings its own transport
     /// and headers. Per-request timeouts still are.
+    ///
+    /// Build it with [`reqwest::redirect::Policy::none`]. reqwest follows
+    /// redirects by default, and the policy belongs to the client rather than
+    /// to a request, so the SDK cannot turn it off here; a followed redirect
+    /// would hand the client key to whichever host it names.
     pub fn with_http_client(config: ClientConfig, http: reqwest::Client) -> Result<Self> {
         let client_key = config.resolve_client_key()?;
         let client_key_header = client_key_header(&client_key)?;
@@ -353,7 +358,11 @@ fn build_http_client(config: &ClientConfig) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         // No timeout here: the two endpoints have different timing characteristics,
         // so each request applies its own budget over this one shared pool.
-        .user_agent(config.user_agent.clone());
+        .user_agent(config.user_agent.clone())
+        // Following a redirect would hand the client key, and on a 307 or 308
+        // the whole body, to whichever host it names. The 3xx comes back as
+        // the response itself and is reported as a non-success status.
+        .redirect(reqwest::redirect::Policy::none());
     if let Some(proxy) = &config.proxy {
         let proxy = reqwest::Proxy::all(proxy)
             .map_err(|error| Error::config(format!("invalid SDK proxy URL: {error}")))?;
