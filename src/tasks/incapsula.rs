@@ -1,9 +1,11 @@
+use std::fmt;
+
 use serde::Serialize;
 
 use super::ExtraFields;
 
 /// Incapsula Reese84 task.
-#[derive(Debug, Clone, Serialize, Default, bon::Builder)]
+#[derive(Clone, Serialize, Default, bon::Builder)]
 #[builder(on(String, into))]
 #[serde(remote = "Self", rename_all = "camelCase")]
 pub struct IncapsulaTask {
@@ -32,4 +34,33 @@ pub struct IncapsulaTask {
     #[serde(skip)]
     #[builder(default)]
     pub extra: ExtraFields,
+}
+
+/// Hides the proxy, whose URL usually carries a username and password.
+impl fmt::Debug for IncapsulaTask {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured in full, so a field added to the model cannot silently
+        // drop out of this output.
+        let Self {
+            script,
+            script_url,
+            page_url,
+            accept_language,
+            ua,
+            proxy,
+            pow,
+            extra,
+        } = self;
+        formatter
+            .debug_struct("IncapsulaTask")
+            .field("script", script)
+            .field("script_url", script_url)
+            .field("page_url", page_url)
+            .field("accept_language", accept_language)
+            .field("ua", ua)
+            .field("proxy", &proxy.as_ref().map(|_| "[REDACTED]"))
+            .field("pow", pow)
+            .field("extra", extra)
+            .finish()
+    }
 }

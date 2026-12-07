@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::Serialize;
 
 use super::ExtraFields;
@@ -37,7 +39,7 @@ const DEFAULT_CLASSIFICATION_SIZE: i32 = 4;
 ///     .website_url("https://example.com")
 ///     .build();
 /// ```
-#[derive(Debug, Clone, Serialize, Default, bon::Builder)]
+#[derive(Clone, Serialize, Default, bon::Builder)]
 #[builder(on(String, into))]
 #[serde(remote = "Self", rename_all = "camelCase")]
 pub struct RecaptchaV2Task {
@@ -68,8 +70,37 @@ pub struct RecaptchaV2Task {
     pub extra: ExtraFields,
 }
 
+/// Hides the proxy, whose URL usually carries a username and password.
+impl fmt::Debug for RecaptchaV2Task {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured in full, so a field added to the model cannot silently
+        // drop out of this output.
+        let Self {
+            website_url,
+            website_key,
+            is_invisible,
+            sa,
+            s,
+            website_title,
+            proxy,
+            extra,
+        } = self;
+        formatter
+            .debug_struct("RecaptchaV2Task")
+            .field("website_url", website_url)
+            .field("website_key", website_key)
+            .field("is_invisible", is_invisible)
+            .field("sa", sa)
+            .field("s", s)
+            .field("website_title", website_title)
+            .field("proxy", &proxy.as_ref().map(|_| "[REDACTED]"))
+            .field("extra", extra)
+            .finish()
+    }
+}
+
 /// Request parameters shared by ReCaptcha V3 task variants.
-#[derive(Debug, Clone, Serialize, bon::Builder)]
+#[derive(Clone, Serialize, bon::Builder)]
 #[builder(on(String, into))]
 #[serde(remote = "Self", rename_all = "camelCase")]
 pub struct RecaptchaV3Task {
@@ -98,6 +129,35 @@ pub struct RecaptchaV3Task {
     #[serde(skip)]
     #[builder(default)]
     pub extra: ExtraFields,
+}
+
+/// Hides the proxy, whose URL usually carries a username and password.
+impl fmt::Debug for RecaptchaV3Task {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured in full, so a field added to the model cannot silently
+        // drop out of this output.
+        let Self {
+            website_url,
+            website_key,
+            is_invisible,
+            page_action,
+            website_title,
+            check_field,
+            proxy,
+            extra,
+        } = self;
+        formatter
+            .debug_struct("RecaptchaV3Task")
+            .field("website_url", website_url)
+            .field("website_key", website_key)
+            .field("is_invisible", is_invisible)
+            .field("page_action", page_action)
+            .field("website_title", website_title)
+            .field("check_field", check_field)
+            .field("proxy", &proxy.as_ref().map(|_| "[REDACTED]"))
+            .field("extra", extra)
+            .finish()
+    }
 }
 
 impl Default for RecaptchaV3Task {
