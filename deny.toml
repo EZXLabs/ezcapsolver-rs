@@ -20,6 +20,10 @@ yanked = "deny"
 # and always record why.
 ignore = [
   # { id = "RUSTSEC-0000-0000", reason = "why this is acceptable here" },
+  # curve25519-dalek 4 reaches this crate only through lkrequest's TLS stack
+  # (hpke, x25519-dalek 2), behind the opt-in `datadome` feature, and the fix
+  # needs 5.1. Drop this entry once lkrequest-rs moves to curve25519-dalek 5.1+.
+  { id = "RUSTSEC-2026-0620", reason = "the flawed AVX-512 backend is only compiled on nightly; this crate builds on stable" },
 ]
 
 # `cargo deny check licenses` — SPDX license policy for the dependency graph.
