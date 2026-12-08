@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{
+    CloudflareSolution, CloudflareStep, CloudflareTask, CloudflareTurnstileScript,
     ReClassificationSolution, RecaptchaSolution, RecaptchaV2ClassificationTask, RecaptchaV2Task,
     Solved, TaskType,
 };
@@ -1161,5 +1162,70 @@ async fn redirects_are_reported_rather_than_followed()
             mock.assert_async().await;
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sync_solve_cloudflare_task_proxyless_posts_step_and_decodes_solution()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock("POST", "/createSyncTask")
+        .match_body(Matcher::Json(json!({
+            "clientKey": "client-key",
+            "task": {
+                "type": "CloudFlareTaskProxyless",
+                "step": 4,
+                "websiteURL": "https://dash.cloudflare.com/login",
+                "turnstile_page": "aHRtbA==",
+                "first_flow_data_5s_turnPageUrl": "https://challenges.cloudflare.com/turnstile",
+                "action": "login",
+                "cdata": ""
+            }
+        })))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({
+                "errorId": 0,
+                "taskId": "sync-cf-1",
+                "requestId": "req-cf-1",
+                "status": "ready",
+                "solution": {
+                    "payload": {"round": 4},
+                    "second_flow_url": "https://challenges.cloudflare.com/flow/2",
+                    "TurnstilecH": "ts-ch",
+                    "encodePayload": "enc-4"
+                }
+            })
+            .to_string(),
+        )
+        .create_async()
+        .await;
+
+    let client = test_client(ClientConfig::default(), &server)?;
+    let task = CloudflareTask::builder()
+        .step(CloudflareStep::TURNSTILE_SCRIPT)
+        .website_url("https://dash.cloudflare.com/login")
+        .turnstile_page("aHRtbA==")
+        .first_flow_data_5s_turn_page_url("https://challenges.cloudflare.com/turnstile")
+        .action("login")
+        .cdata("")
+        .build();
+
+    let solved: Solved<CloudflareSolution> =
+        client.sync_solve_cloudflare_task_proxyless(&task).await?;
+    assert_eq!(solved.task_id.as_deref(), Some("sync-cf-1"));
+    assert_eq!(solved.request_id.as_deref(), Some("req-cf-1"));
+    assert_eq!(
+        solved.solution.to_turnstile_script(),
+        Some(CloudflareTurnstileScript {
+            payload: json!({"round": 4}),
+            second_flow_url: "https://challenges.cloudflare.com/flow/2".to_owned(),
+            turnstile_ch: "ts-ch".to_owned(),
+            encode_payload: "enc-4".to_owned(),
+        })
+    );
+    mock.assert_async().await;
     Ok(())
 }

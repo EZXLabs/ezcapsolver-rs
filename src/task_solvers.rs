@@ -187,6 +187,13 @@ macro_rules! for_each_task_solver {
         );
         $callback!(
             sync,
+            solve_cloudflare_task_proxyless,
+            CloudflareTask,
+            CloudflareTaskProxyless,
+            crate::CloudflareSolution
+        );
+        $callback!(
+            sync,
             solve_data_dome_task_proxyless,
             DataDomeTask,
             DataDomeTaskProxyless,

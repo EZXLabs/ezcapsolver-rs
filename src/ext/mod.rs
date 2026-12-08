@@ -11,15 +11,26 @@
 //!
 //! | Feature | Workflow |
 //! | --- | --- |
-//! | `datadome` | [`AsyncEzCapSolverClient::solve_data_dome_workflow`] |
+//! | `dd` | [`AsyncEzCapSolverClient::solve_data_dome_workflow`] |
+//! | `cf` | [`AsyncEzCapSolverClient::solve_cloudflare_challenge_workflow`], [`AsyncEzCapSolverClient::solve_cloudflare_turnstile_workflow`] |
 //!
 //! Extensions are new, and their API may still change.
 //!
 //! [`AsyncEzCapSolverClient::solve_data_dome_workflow`]: crate::AsyncEzCapSolverClient::solve_data_dome_workflow
+//! [`AsyncEzCapSolverClient::solve_cloudflare_challenge_workflow`]: crate::AsyncEzCapSolverClient::solve_cloudflare_challenge_workflow
+//! [`AsyncEzCapSolverClient::solve_cloudflare_turnstile_workflow`]: crate::AsyncEzCapSolverClient::solve_cloudflare_turnstile_workflow
 
-#[cfg(feature = "datadome")]
+#[cfg(feature = "cf")]
+mod cloudflare;
+#[cfg(feature = "dd")]
 mod datadome;
 
-#[cfg(feature = "datadome")]
-#[cfg_attr(docsrs, doc(cfg(feature = "datadome")))]
+#[cfg(feature = "cf")]
+#[cfg_attr(docsrs, doc(cfg(feature = "cf")))]
+pub use cloudflare::{
+    CloudflareBrowser, CloudflareChallenge, CloudflareChallengeBuilder, CloudflareClearance,
+    CloudflareOutcome, CloudflareTurnstile, CloudflareTurnstileBuilder, CloudflareTurnstileToken,
+};
+#[cfg(feature = "dd")]
+#[cfg_attr(docsrs, doc(cfg(feature = "dd")))]
 pub use datadome::{DataDomeChallenge, DataDomeChallengeBuilder, DataDomeCookie, DataDomeOutcome};

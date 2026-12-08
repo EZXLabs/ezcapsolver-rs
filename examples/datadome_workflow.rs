@@ -3,10 +3,10 @@
 //!
 //! **Task type:** [`DataDomeTaskProxyless`], steps 1 to 3, run inside the call.
 //!
-//! Needs the `datadome` feature:
+//! Needs the `dd` feature:
 //!
 //! ```text
-//! cargo run --example datadome_workflow --features datadome
+//! cargo run --example datadome_workflow --features dd
 //! ```
 //!
 //! The call fetches the page, locates and loads the challenge, reads its script,

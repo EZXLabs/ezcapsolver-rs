@@ -16,8 +16,8 @@ mod async_client;
 mod blocking_client;
 mod config;
 mod error;
-#[cfg(feature = "datadome")]
-#[cfg_attr(docsrs, doc(cfg(feature = "datadome")))]
+#[cfg(any(feature = "dd", feature = "cf"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "dd", feature = "cf"))))]
 pub mod ext;
 #[cfg(any(feature = "async", feature = "blocking"))]
 mod request;
@@ -45,10 +45,10 @@ pub use config::{
 pub use error::{Error, EzError, Result};
 pub use response::{CreateTaskResponse, ResponseMeta, Solved, TaskResult, TaskStatus};
 pub use solution::{
-    AkamaiSbsdSolution, AkamaiWebSolution, Cloudflare5sSolution, CloudflareTurnstileSolution,
-    DataDomeSolution, FunCaptchaClassificationSolution, FunCaptchaSolution,
-    HcaptchaClassificationSolution, HcaptchaSolution, IncapsulaSolution, PerimeterXSolution,
-    ReClassificationSolution, RecaptchaSolution, Solution, TlsForwardSolution,
+    AkamaiSbsdSolution, AkamaiWebSolution, Cloudflare5sSolution, CloudflareSolution,
+    CloudflareTurnstileSolution, DataDomeSolution, FunCaptchaClassificationSolution,
+    FunCaptchaSolution, HcaptchaClassificationSolution, HcaptchaSolution, IncapsulaSolution,
+    PerimeterXSolution, ReClassificationSolution, RecaptchaSolution, Solution, TlsForwardSolution,
 };
 pub use task_type::{TaskMode, TaskType, TaskTypeName};
 pub use tasks::*;

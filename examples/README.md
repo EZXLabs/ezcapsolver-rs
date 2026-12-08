@@ -74,6 +74,7 @@ you to fill in.
 | --- | --- |
 | [`cloud_flare_5s_task.rs`](./cloud_flare_5s_task.rs) | `CloudFlare5STask` |
 | [`cloud_flare_turnstile_task.rs`](./cloud_flare_turnstile_task.rs) | `CloudFlareTurnstileTask` |
+| [`cloud_flare_task_proxyless.rs`](./cloud_flare_task_proxyless.rs) | `CloudFlareTaskProxyless` |
 
 ## Akamai
 

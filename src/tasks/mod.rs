@@ -34,8 +34,10 @@ mod tls;
 
 pub use akamai::{AkamaiSbsdTask, AkamaiSbsdTaskBuilder, AkamaiWebTask, AkamaiWebTaskBuilder};
 pub use cloudflare::{
-    Cloudflare5sTask, Cloudflare5sTaskBuilder, CloudflareTurnstileTask,
-    CloudflareTurnstileTaskBuilder,
+    Cloudflare5sTask, Cloudflare5sTaskBuilder, CloudflareJsdPage, CloudflareJsdPageBuilder,
+    CloudflareMainBody, CloudflareMainBodyBuilder, CloudflareStep, CloudflareTask,
+    CloudflareTaskBuilder, CloudflareTurnstileScript, CloudflareTurnstileScriptBuilder,
+    CloudflareTurnstileTask, CloudflareTurnstileTaskBuilder,
 };
 pub use datadome::{
     DataDomeJsType, DataDomeStep, DataDomeTagsTask, DataDomeTagsTaskBuilder, DataDomeTask,
@@ -61,6 +63,7 @@ impl_task_serialize!(
     AkamaiSbsdTask,
     AkamaiWebTask,
     Cloudflare5sTask,
+    CloudflareTask,
     CloudflareTurnstileTask,
     DataDomeTagsTask,
     DataDomeTask,

@@ -1,9 +1,10 @@
 //! Builder compatibility with task defaults and wire serialization.
 
 use ezcapsolver::{
-    AkamaiSbsdTask, AkamaiWebTask, Cloudflare5sTask, CloudflareTurnstileTask, DataDomeJsType,
-    DataDomeStep, DataDomeTagsTask, DataDomeTask, ExtraFields, FunCaptchaClassificationTask,
-    FunCaptchaTask, HcaptchaClassificationTask, HcaptchaTask, IncapsulaTask, PerimeterXTask,
+    AkamaiSbsdTask, AkamaiWebTask, Cloudflare5sTask, CloudflareJsdPage, CloudflareStep,
+    CloudflareTask, CloudflareTurnstileTask, DataDomeJsType, DataDomeStep, DataDomeTagsTask,
+    DataDomeTask, ExtraFields, FunCaptchaClassificationTask, FunCaptchaTask,
+    HcaptchaClassificationTask, HcaptchaTask, IncapsulaTask, PerimeterXTask,
     RecaptchaV2ClassificationTask, RecaptchaV2Task, RecaptchaV2TaskBuilder, RecaptchaV3Task,
     TlsForwardTask, TlsHttpMethod,
 };
@@ -58,6 +59,14 @@ fn every_task_builder_preserves_existing_defaults() -> Result<(), serde_json::Er
     assert_matches_literal!(Cloudflare5sTask {
         website_url: "https://example.com",
         proxy: "http://127.0.0.1:8080",
+    });
+    // A step other than the default one, so the setter is seen to land.
+    assert_matches_literal!(CloudflareTask {
+        step: CloudflareStep::JSD,
+    });
+    assert_matches_literal!(CloudflareJsdPage {
+        params_r: "ray-id",
+        script_text: "c2NyaXB0",
     });
     assert_matches_literal!(CloudflareTurnstileTask {
         website_url: "https://example.com",
@@ -256,8 +265,22 @@ fn model_defaults_stay_inside_the_service_value_ranges() {
     assert!(RecaptchaV3Task::default().is_invisible);
     assert_eq!(RecaptchaV2ClassificationTask::default().size, 4);
 
-    // Closed enums default to the value that starts each flow.
+    // Closed enums and step newtypes default to the value that starts each flow.
+    assert_eq!(CloudflareTask::default().step, CloudflareStep::UA_VERSION);
+    assert_eq!(
+        CloudflareTask::ua_version().step,
+        CloudflareStep::UA_VERSION
+    );
+    assert_eq!(
+        CloudflareTask::turnstile_version().step,
+        CloudflareStep::TURNSTILE_VERSION
+    );
     assert_eq!(DataDomeTask::default().step, DataDomeStep::One);
     assert_eq!(DataDomeTagsTask::default().jstype, DataDomeJsType::Ch);
     assert_eq!(TlsForwardTask::default().method, TlsHttpMethod::Get);
+
+    // A JSD page that leaves out `t` or `api` sends an empty string and false.
+    let jsd = CloudflareJsdPage::default();
+    assert_eq!(jsd.params_t, "");
+    assert!(!jsd.params_api);
 }

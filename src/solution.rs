@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::Value;
 
-use crate::{Error, Result};
+use crate::{CloudflareTurnstileScript, Error, Result};
 
 /// Raw solution field from a task response.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -185,6 +185,113 @@ pub struct Cloudflare5sSolution {
     /// Additional worker fields.
     #[serde(flatten, skip_serializing)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// Cloudflare proxyless multi-step solution, returned by every step of
+/// `CloudFlareTaskProxyless`.
+///
+/// Each step populates only the fields it produces, so every declared field is
+/// optional and omitted when unset:
+///
+/// - Step 1: `user_agent`, `sec_ch_ua`, `sec_ch_ua_full_version`,
+///   `sec_ch_ua_full_version_list`, `accept_language`,
+///   `sec_ch_ua_platform_version`.
+/// - Step 2: `payload`, `first_flow_url`, `encode_payload`.
+/// - Step 3: `payload`, `turn_page_url`.
+/// - Step 4: `payload`, `second_flow_url`, `turnstile_ch`, `encode_payload`.
+/// - Step 5: `payload`, `token_url`, `status_url`, `socket`, `png_url`.
+/// - Step 6: `payload`, `encode_payload`.
+/// - Steps 7, 8, 9: `encode_payload` (in step 8 of standalone Turnstile mode,
+///   this carries the final Turnstile token).
+/// - Step 10: `now_version`.
+/// - Step 11: `finally_url`, `encode_payload`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct CloudflareSolution {
+    /// Step 1: browser `User-Agent` header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    /// Step 1: browser `Sec-CH-UA` header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sec_ch_ua: Option<String>,
+    /// Step 1: browser `Sec-CH-UA-Full-Version` header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sec_ch_ua_full_version: Option<String>,
+    /// Step 1: browser `Sec-CH-UA-Full-Version-List` header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sec_ch_ua_full_version_list: Option<String>,
+    /// Step 1: browser `Accept-Language` header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_language: Option<String>,
+    /// Step 1: browser `Sec-CH-UA-Platform-Version` header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sec_ch_ua_platform_version: Option<String>,
+    /// Step 10: current Turnstile path version (`now_version`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now_version: Option<String>,
+    /// Opaque state payload forwarded to subsequent steps (steps 2 through 6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<Value>,
+    /// Encoded submission body, or the final Turnstile token in step 8
+    /// standalone Turnstile mode (steps 2, 4, 6, 7, 8, 9, 11).
+    #[serde(
+        rename = "encodePayload",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub encode_payload: Option<String>,
+    /// Step 2: URL for posting the 5-second flow payloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_flow_url: Option<String>,
+    /// Step 3: Turnstile iframe URL to load next.
+    #[serde(
+        rename = "turnPageUrl",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub turn_page_url: Option<String>,
+    /// Step 4: URL for posting the Turnstile flow payloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_flow_url: Option<String>,
+    /// Step 4: `cf-chl` header value for Turnstile flow requests.
+    #[serde(
+        rename = "TurnstilecH",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub turnstile_ch: Option<String>,
+    /// Step 5: URL probed for the `cf-chl-peek` token header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_url: Option<String>,
+    /// Step 5: URL probed for its HTTP status code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_url: Option<String>,
+    /// Step 5: whether the challenge flow reported socket support.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket: Option<bool>,
+    /// Step 5: PNG probe URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub png_url: Option<String>,
+    /// Step 11: final submission URL for JSD / precursor flows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finally_url: Option<String>,
+    /// Additional worker fields.
+    #[serde(flatten, skip_serializing)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl CloudflareSolution {
+    /// Extracts the four step-4 fields as a [`CloudflareTurnstileScript`] ready
+    /// to forward into steps 5 and 7, returning `None` if any field is absent.
+    #[must_use]
+    pub fn to_turnstile_script(&self) -> Option<CloudflareTurnstileScript> {
+        Some(CloudflareTurnstileScript {
+            payload: self.payload.clone()?,
+            second_flow_url: self.second_flow_url.clone()?,
+            turnstile_ch: self.turnstile_ch.clone()?,
+            encode_payload: self.encode_payload.clone()?,
+        })
+    }
 }
 
 /// HCaptcha solution observed from current workers.
@@ -403,6 +510,7 @@ impl_solution_serde!(
     AkamaiSbsdSolution,
     AkamaiWebSolution,
     Cloudflare5sSolution,
+    CloudflareSolution,
     CloudflareTurnstileSolution,
     DataDomeSolution,
     FunCaptchaClassificationSolution,
