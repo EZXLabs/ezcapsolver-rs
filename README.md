@@ -619,7 +619,7 @@ selected by `step`, which the builder requires:
 
 Steps 1 and 10 go stale: when a step reports the UA or Turnstile version
 unsupported, run the matching one again. The whole Turnstile flow is in
-[`examples/cloud_flare_task_proxyless.rs`](./examples/cloud_flare_task_proxyless.rs).
+[`examples/cloudflare_task_proxyless.rs`](./examples/cloudflare_task_proxyless.rs).
 
 ```rust,no_run
 use ezcapsolver::{AsyncEzCapSolverClient, CloudflareStep, CloudflareTask};
@@ -1063,7 +1063,7 @@ Runnable examples live in [`examples/`](./examples). Replace the `YOUR_API_KEY` 
 
 ```bash
 cargo run --example recaptcha_v2_task_proxyless
-cargo run --example cloud_flare_turnstile_task
+cargo run --example cloudflare_turnstile_task
 cargo run --example tls_task
 
 # The SDK itself rather than one task type

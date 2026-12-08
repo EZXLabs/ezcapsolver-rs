@@ -609,7 +609,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 - JSD 或 precursor 页面走第 11 步。
 
 第 1 步和第 10 步的结果会过期：某一步报 UA 或 Turnstile 版本不受支持时，重跑对应的那一步。完整的
-Turnstile 流程见 [`examples/cloud_flare_task_proxyless.rs`](./examples/cloud_flare_task_proxyless.rs)。
+Turnstile 流程见 [`examples/cloudflare_task_proxyless.rs`](./examples/cloudflare_task_proxyless.rs)。
 
 ```rust,no_run
 use ezcapsolver::{AsyncEzCapSolverClient, CloudflareStep, CloudflareTask};
@@ -1045,7 +1045,7 @@ tracing_subscriber::registry()
 
 ```bash
 cargo run --example recaptcha_v2_task_proxyless
-cargo run --example cloud_flare_turnstile_task
+cargo run --example cloudflare_turnstile_task
 cargo run --example tls_task
 
 # 讲 SDK 本身而非某个任务类型

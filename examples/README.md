@@ -72,9 +72,9 @@ you to fill in.
 
 | Example | Task type |
 | --- | --- |
-| [`cloud_flare_5s_task.rs`](./cloud_flare_5s_task.rs) | `CloudFlare5STask` |
-| [`cloud_flare_turnstile_task.rs`](./cloud_flare_turnstile_task.rs) | `CloudFlareTurnstileTask` |
-| [`cloud_flare_task_proxyless.rs`](./cloud_flare_task_proxyless.rs) | `CloudFlareTaskProxyless` |
+| [`cloudflare_5s_task.rs`](./cloudflare_5s_task.rs) | `CloudFlare5STask` |
+| [`cloudflare_turnstile_task.rs`](./cloudflare_turnstile_task.rs) | `CloudFlareTurnstileTask` |
+| [`cloudflare_task_proxyless.rs`](./cloudflare_task_proxyless.rs) | `CloudFlareTaskProxyless` |
 
 ## Akamai
 
