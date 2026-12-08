@@ -587,7 +587,7 @@ impl CloudflareBrowser {
 
 #[cfg(test)]
 mod tests {
-    use std::{error::Error as _, net::TcpListener};
+    use std::net::TcpListener;
 
     use super::*;
     use crate::Error;
