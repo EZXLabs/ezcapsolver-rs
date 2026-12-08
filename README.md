@@ -617,8 +617,9 @@ selected by `step`, which the builder requires:
   the widget does not set.
 - A JSD or precursor page takes step 11.
 
-Steps 1 and 10 go stale: when a step reports the UA or Turnstile version
-unsupported, run the matching one again. The whole Turnstile flow is in
+Steps 1 and 10 go stale: run step 1 again when a step fails with the error code
+`Cloudflare_UA_NOT_SUPPORTED`, and step 10 again on
+`Cloudflare_TURNSTILE_VERSION_NOT_SUPPORTED`. The whole Turnstile flow is in
 [`examples/cloudflare_task_proxyless.rs`](./examples/cloudflare_task_proxyless.rs).
 
 ```rust,no_run

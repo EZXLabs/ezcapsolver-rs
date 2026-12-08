@@ -608,8 +608,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
   `cdata`，组件没设置的传空字符串。
 - JSD 或 precursor 页面走第 11 步。
 
-第 1 步和第 10 步的结果会过期：某一步报 UA 或 Turnstile 版本不受支持时，重跑对应的那一步。完整的
-Turnstile 流程见 [`examples/cloudflare_task_proxyless.rs`](./examples/cloudflare_task_proxyless.rs)。
+第 1 步和第 10 步的结果会过期：某一步报错误码 `Cloudflare_UA_NOT_SUPPORTED` 时重跑第 1 步，报
+`Cloudflare_TURNSTILE_VERSION_NOT_SUPPORTED` 时重跑第 10 步。完整的 Turnstile 流程见
+[`examples/cloudflare_task_proxyless.rs`](./examples/cloudflare_task_proxyless.rs)。
 
 ```rust,no_run
 use ezcapsolver::{AsyncEzCapSolverClient, CloudflareStep, CloudflareTask};

@@ -20,9 +20,9 @@ impl CloudflareStep {
     /// service.
     ///
     /// Send these headers on every request to the protected site. The service
-    /// retires versions over time: when step 2 or 11 fails with an error saying
-    /// `The UA version is not supported`, run this step again and restart the
-    /// flow with what it returns.
+    /// retires versions over time: when step 2 or 11 fails with the error code
+    /// `Cloudflare_UA_NOT_SUPPORTED`, run this step again and restart the flow
+    /// with what it returns.
     pub const UA_VERSION: Self = Self(1);
     /// Step 2: parse the 5-second challenge script and generate the first flow
     /// payload.
@@ -54,8 +54,8 @@ impl CloudflareStep {
     ///
     /// Standalone Turnstile builds its page URL from it; see
     /// [`CloudflareTask::first_flow_data_5s_turn_page_url`]. When step 4 of that
-    /// flow fails with an error saying `This turnstile version is not
-    /// supported`, run this step again and rebuild the URL.
+    /// flow fails with the error code `Cloudflare_TURNSTILE_VERSION_NOT_SUPPORTED`,
+    /// run this step again and rebuild the URL.
     pub const TURNSTILE_VERSION: Self = Self(10);
     /// Step 11: build the JSD / precursor submission URL and payload.
     pub const JSD: Self = Self(11);
