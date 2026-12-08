@@ -21,6 +21,9 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\nimage";
 const TURNSTILE_PAGE: &str = "<html>turnstile</html>";
 const PAGE_PATH: &str =
     r"^/cdn-cgi/challenge-platform/h/b/turnstile/f/av0/rch/[a-z0-9]{5}/0x4AAA/light/fbE/new/normal";
+/// The widget's page at Turnstile version `a`, which the service retires.
+const RETIRED_PAGE_PATH: &str =
+    r"^/cdn-cgi/challenge-platform/h/a/turnstile/f/av0/rch/[a-z0-9]{5}/0x4AAA/light/fbE/new/normal";
 
 /// How one Turnstile run behaves at the probes.
 struct Scenario {
@@ -82,6 +85,21 @@ async fn answer(server: &mut ServerGuard, task: Matcher, solution: Value, hits: 
         .with_header("content-type", "application/json")
         .with_body(json!({"errorId": 0, "status": "ready", "solution": solution}).to_string())
         .expect(hits)
+        .create_async()
+        .await
+}
+
+/// Refuses one step on the synchronous endpoint with an error code.
+async fn refuse(server: &mut ServerGuard, task: Matcher, code: &str) -> Mock {
+    server
+        .mock("POST", "/createSyncTask")
+        .match_body(task)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({"errorId": 1, "errorCode": code, "errorDescription": "not supported"})
+                .to_string(),
+        )
         .create_async()
         .await
 }
@@ -291,6 +309,85 @@ async fn a_probe_image_that_is_not_a_png_fails_the_run() -> TestResult {
         matches!(&result, Err(Error::Cloudflare(message)) if message.contains("text/html")),
         "{result:?}"
     );
+    for mock in &mocks {
+        mock.assert_async().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn steps_1_and_10_are_asked_once_per_client() -> TestResult {
+    let mut server = Server::new_async().await;
+    let mocks = [
+        answer(&mut server, step(1, json!({})), identity(), 1).await,
+        answer(
+            &mut server,
+            step(10, json!({})),
+            json!({"now_version": "b"}),
+            1,
+        )
+        .await,
+    ];
+
+    let client = client(&server)?;
+    // A clone shares what the original asked for.
+    for client in [client.clone(), client] {
+        assert_eq!(client.cloudflare_browser().await?.user_agent, UA_157);
+        assert_eq!(*client.cloudflare_turnstile_version().await?, "b");
+    }
+    for mock in &mocks {
+        mock.assert_async().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_retired_turnstile_version_is_replaced_and_the_widget_retried_once() -> TestResult {
+    let mut server = Server::new_async().await;
+    let url = server.url();
+    // Mocks answer in the order they were made, each until it has its hits:
+    // step 10 names `a` first, and `turnstile_site` has it name `b` next.
+    let mut mocks = vec![
+        answer(
+            &mut server,
+            step(10, json!({})),
+            json!({"now_version": "a"}),
+            1,
+        )
+        .await,
+        server
+            .mock("GET", Matcher::Regex(RETIRED_PAGE_PATH.to_owned()))
+            .with_body(TURNSTILE_PAGE)
+            .create_async()
+            .await,
+        refuse(
+            &mut server,
+            Matcher::AllOf(vec![
+                step(4, json!({})),
+                Matcher::Regex("/h/a/turnstile/".to_owned()),
+            ]),
+            "Cloudflare_TURNSTILE_VERSION_NOT_SUPPORTED",
+        )
+        .await,
+    ];
+    // Its step 1 expects one hit: the retry keeps the browser.
+    mocks.extend(
+        turnstile_site(
+            &mut server,
+            Scenario {
+                token_url: format!("{url}/probe/token"),
+                ok_token: "peek",
+                image_type: "image/png",
+                completes: true,
+            },
+        )
+        .await,
+    );
+
+    let token = client(&server)?
+        .turnstile_workflow_at(&widget(), &url)
+        .await?;
+    assert_eq!(token.token, "0.token-value");
     for mock in &mocks {
         mock.assert_async().await;
     }

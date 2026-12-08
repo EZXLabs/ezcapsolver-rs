@@ -60,7 +60,7 @@ dd = ["async", "dep:lkrequest", "dep:base64", "dep:md-5", "dep:regex", "dep:url"
 # Extension: the Cloudflare challenge and Turnstile workflows in `ext`,
 # browser-side requests through a Chrome TLS fingerprint plus the
 # CloudFlareTaskProxyless steps.
-cf = ["async", "dep:lkrequest", "dep:base64", "dep:regex", "dep:url", "dep:json5", "dep:indexmap"]
+cf = ["async", "tokio/sync", "dep:lkrequest", "dep:base64", "dep:regex", "dep:url", "dep:json5", "dep:indexmap"]
 
 [[example]]
 name = "datadome_workflow"

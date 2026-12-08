@@ -101,19 +101,8 @@ impl Browser {
     /// Opens the session a run goes through, with the TLS fingerprint of the
     /// Chrome version `identity` names.
     pub(super) fn open(identity: CloudflareBrowser, proxy: Option<&str>) -> Result<Self> {
-        let major = chrome_major(&identity.user_agent).ok_or_else(|| {
-            Error::Cloudflare(format!(
-                "step 1 returned a user agent that names no Chrome version: `{}`",
-                identity.user_agent
-            ))
-        })?;
-        let preset = chrome_preset(major).ok_or_else(|| {
-            Error::Cloudflare(format!(
-                "no TLS fingerprint for Chrome {major}, which step 1 returned; presets exist for 131, and 144 to 158"
-            ))
-        })?;
         let client = lkrequest::Client::builder()
-            .preset(preset)
+            .preset(tls_preset(&identity)?)
             .total_timeout(BROWSER_REQUEST_TIMEOUT)
             .build();
         let mut session = client.session().redirect_policy(RedirectPolicy::None);
@@ -269,6 +258,24 @@ fn with_headers(request: RequestBuilder, headers: Headers) -> RequestBuilder {
 /// One header, from anything that reads as its value.
 fn header(name: &'static str, value: impl Into<String>) -> (&'static str, String) {
     (name, value.into())
+}
+
+/// The TLS fingerprint of the Chrome version `identity` names.
+///
+/// The workflows check it as soon as step 1 answers, so a browser that has
+/// none is never kept for later runs.
+pub(super) fn tls_preset(identity: &CloudflareBrowser) -> Result<ClientPreset> {
+    let major = chrome_major(&identity.user_agent).ok_or_else(|| {
+        Error::Cloudflare(format!(
+            "step 1 returned a user agent that names no Chrome version: `{}`",
+            identity.user_agent
+        ))
+    })?;
+    chrome_preset(major).ok_or_else(|| {
+        Error::Cloudflare(format!(
+            "no TLS fingerprint for Chrome {major}, which step 1 returned; presets exist for 131, and 144 to 158"
+        ))
+    })
 }
 
 /// The Chrome major version a user agent names.

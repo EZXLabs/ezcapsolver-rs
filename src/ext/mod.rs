@@ -26,6 +26,8 @@ mod cloudflare;
 mod datadome;
 
 #[cfg(feature = "cf")]
+pub(crate) use cloudflare::CloudflareVersions;
+#[cfg(feature = "cf")]
 #[cfg_attr(docsrs, doc(cfg(feature = "cf")))]
 pub use cloudflare::{
     CloudflareBrowser, CloudflareChallenge, CloudflareChallengeBuilder, CloudflareClearance,
