@@ -56,6 +56,8 @@ pub enum TaskType {
     Cloudflare5sTask,
     /// Cloudflare Turnstile task.
     CloudflareTurnstileTask,
+    /// Cloudflare proxyless multi-step challenge task.
+    CloudflareTaskProxyless,
     /// DataDome challenge task.
     DataDomeTaskProxyless,
     /// DataDome tags task.
@@ -87,6 +89,7 @@ impl TaskType {
         Self::TlsTask,
         Self::Cloudflare5sTask,
         Self::CloudflareTurnstileTask,
+        Self::CloudflareTaskProxyless,
         Self::DataDomeTaskProxyless,
         Self::DataDomeTagsTaskProxyless,
         Self::IncapsulaTaskProxyless,
@@ -120,6 +123,7 @@ impl TaskType {
             Self::TlsTask => "TlsTask",
             Self::Cloudflare5sTask => "CloudFlare5STask",
             Self::CloudflareTurnstileTask => "CloudFlareTurnstileTask",
+            Self::CloudflareTaskProxyless => "CloudFlareTaskProxyless",
             Self::DataDomeTaskProxyless => "DataDomeTaskProxyless",
             Self::DataDomeTagsTaskProxyless => "DataDomeTagsTaskProxyless",
             Self::IncapsulaTaskProxyless => "IncapsulaTaskProxyless",
@@ -159,6 +163,7 @@ impl TaskType {
             | Self::AkamaiWebTaskProxyless
             | Self::AkamaiSbsdTaskProxyless
             | Self::TlsTask
+            | Self::CloudflareTaskProxyless
             | Self::DataDomeTaskProxyless
             | Self::DataDomeTagsTaskProxyless
             | Self::IncapsulaTaskProxyless => Some(TaskMode::Sync),

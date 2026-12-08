@@ -502,3 +502,54 @@ fn redirects_are_reported_rather_than_followed()
     }
     Ok(())
 }
+
+#[test]
+fn sync_solve_cloudflare_task_proxyless_posts_step_and_decodes_solution()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let mut server = Server::new();
+    let mock = server
+        .mock("POST", "/createSyncTask")
+        .match_body(Matcher::Json(json!({
+            "clientKey": "client-key",
+            "task": {
+                "type": "CloudFlareTaskProxyless",
+                "step": 1
+            }
+        })))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({
+                "errorId": 0,
+                "taskId": "sync-cf-ua",
+                "requestId": "req-cf-ua",
+                "status": "ready",
+                "solution": {
+                    "user_agent": "Mozilla/5.0",
+                    "sec_ch_ua": "\"Chromium\";v=\"157\"",
+                    "sec_ch_ua_full_version": "\"157.0.0.0\"",
+                    "sec_ch_ua_full_version_list": "\"Chromium\";v=\"157.0.0.0\"",
+                    "accept_language": "en-US,en;q=0.9",
+                    "sec_ch_ua_platform_version": "\"15.0.0\""
+                }
+            })
+            .to_string(),
+        )
+        .create();
+
+    let client = EzCapSolverClient::with_config(
+        ClientConfig::default()
+            .with_client_key("client-key")
+            .with_base_urls(server.url(), server.url()),
+    )?;
+    let solved =
+        client.sync_solve_cloudflare_task_proxyless(&crate::CloudflareTask::ua_version())?;
+    assert_eq!(solved.task_id.as_deref(), Some("sync-cf-ua"));
+    assert_eq!(solved.solution.user_agent.as_deref(), Some("Mozilla/5.0"));
+    assert_eq!(
+        solved.solution.sec_ch_ua_full_version.as_deref(),
+        Some("\"157.0.0.0\"")
+    );
+    mock.assert();
+    Ok(())
+}

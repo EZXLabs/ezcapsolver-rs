@@ -1,9 +1,10 @@
 //! Integration tests for task type and request parameter serialization.
 
 use ezcapsolver::{
-    AkamaiSbsdTask, AkamaiWebTask, Cloudflare5sTask, CloudflareTurnstileTask, DataDomeJsType,
-    DataDomeStep, DataDomeTagsTask, DataDomeTask, FunCaptchaClassificationTask, FunCaptchaTask,
-    HcaptchaClassificationTask, HcaptchaTask, IncapsulaTask, PerimeterXTask,
+    AkamaiSbsdTask, AkamaiWebTask, Cloudflare5sTask, CloudflareJsdPage, CloudflareMainBody,
+    CloudflareStep, CloudflareTask, CloudflareTurnstileScript, CloudflareTurnstileTask,
+    DataDomeJsType, DataDomeStep, DataDomeTagsTask, DataDomeTask, FunCaptchaClassificationTask,
+    FunCaptchaTask, HcaptchaClassificationTask, HcaptchaTask, IncapsulaTask, PerimeterXTask,
     RecaptchaV2ClassificationTask, RecaptchaV2Task, RecaptchaV3Task, TaskMode, TaskType,
     TlsForwardTask, TlsHttpMethod,
 };
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn known_task_types_have_canonical_names_and_modes() {
-    assert_eq!(TaskType::KNOWN.len(), 23);
+    assert_eq!(TaskType::KNOWN.len(), 24);
     assert_eq!(
         TaskType::KNOWN
             .iter()
@@ -24,7 +25,7 @@ fn known_task_types_have_canonical_names_and_modes() {
             .iter()
             .filter(|task_type| task_type.mode() == Some(TaskMode::Sync))
             .count(),
-        9
+        10
     );
 
     let expected = [
@@ -48,6 +49,7 @@ fn known_task_types_have_canonical_names_and_modes() {
         "TlsTask",
         "CloudFlare5STask",
         "CloudFlareTurnstileTask",
+        "CloudFlareTaskProxyless",
         "DataDomeTaskProxyless",
         "DataDomeTagsTaskProxyless",
         "IncapsulaTaskProxyless",
@@ -63,7 +65,12 @@ fn all_task_parameter_structs_implement_default() {
     assert_default::<AkamaiWebTask>();
     assert_default::<AkamaiSbsdTask>();
     assert_default::<Cloudflare5sTask>();
+    assert_default::<CloudflareTask>();
     assert_default::<CloudflareTurnstileTask>();
+    assert_default::<CloudflareStep>();
+    assert_default::<CloudflareMainBody>();
+    assert_default::<CloudflareTurnstileScript>();
+    assert_default::<CloudflareJsdPage>();
     assert_default::<DataDomeTask>();
     assert_default::<DataDomeTagsTask>();
     assert_default::<FunCaptchaTask>();
@@ -225,6 +232,7 @@ fn no_model_lets_a_pass_through_value_shadow_a_declared_field() -> Result<(), se
         AkamaiSbsdTask,
         AkamaiWebTask,
         Cloudflare5sTask,
+        CloudflareTask,
         CloudflareTurnstileTask,
         DataDomeTagsTask,
         DataDomeTask,
@@ -548,6 +556,302 @@ fn every_remaining_request_model_matches_the_wire_contract() -> Result<(), serde
     assert_eq!(
         serde_json::to_value(turnstile)?,
         json!({"websiteURL": "https://example.com", "websiteKey": "0x4AAA"})
+    );
+    Ok(())
+}
+
+#[test]
+fn cloudflare_task_serializes_every_step_wire_shape() -> Result<(), serde_json::Error> {
+    let main_body = CloudflareMainBody::builder()
+        .payload("bWFpbi1vcHRz")
+        .url("/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1")
+        .c_h("ch-value")
+        .c_upmd_tk("/?__cf_chl_tk=abc")
+        .concat_history_replace_state("https://example.com/?__cf_chl_rt_tk=abc")
+        .build();
+    let turnstile_script = CloudflareTurnstileScript::builder()
+        .payload(json!({"state": "ts-4"}))
+        .second_flow_url("https://challenges.cloudflare.com/flow/2")
+        .turnstile_ch("ts-ch")
+        .encode_payload("enc-4")
+        .build();
+
+    // Steps 1 and 10 carry only the integer step number.
+    assert_eq!(
+        serde_json::to_value(CloudflareTask::ua_version())?,
+        json!({"step": 1})
+    );
+    assert_eq!(
+        serde_json::to_value(CloudflareTask::turnstile_version())?,
+        json!({"step": 10})
+    );
+
+    // Step 2: 5s first script.
+    let step2 = CloudflareTask::builder()
+        .step(CloudflareStep::FIRST_SCRIPT)
+        .sec_ch_ua_full_version("\"157.0.0.0\"")
+        .website_url("https://example.com/")
+        .first_script_text("c2NyaXB0")
+        .main_body(main_body.clone())
+        .build();
+    assert_eq!(
+        serde_json::to_value(&step2)?,
+        json!({
+            "step": 2,
+            "sec_ch_ua_full_version": "\"157.0.0.0\"",
+            "websiteURL": "https://example.com/",
+            "first_script_text": "c2NyaXB0",
+            "main_body": {
+                "payload": "bWFpbi1vcHRz",
+                "url": "/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1",
+                "cH": "ch-value",
+                "cUPMDTk": "/?__cf_chl_tk=abc",
+                "concat_historyReplaceState": "https://example.com/?__cf_chl_rt_tk=abc"
+            }
+        })
+    );
+
+    // Step 3: 5s first flow.
+    let step3 = CloudflareTask::builder()
+        .step(CloudflareStep::FIRST_FLOW)
+        .first_flow_5s("flow-resp")
+        .website_url("https://example.com/")
+        .script_5s_payload(json!({"state": "s2"}))
+        .script_5s_first_flow_url("https://example.com/flow/1")
+        .main_body(main_body.clone())
+        .build();
+    assert_eq!(
+        serde_json::to_value(&step3)?,
+        json!({
+            "step": 3,
+            "first_flow_5s": "flow-resp",
+            "websiteURL": "https://example.com/",
+            "script_5s_payload": {"state": "s2"},
+            "script_5s_first_flow_url": "https://example.com/flow/1",
+            "main_body": {
+                "payload": "bWFpbi1vcHRz",
+                "url": "/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1",
+                "cH": "ch-value",
+                "cUPMDTk": "/?__cf_chl_tk=abc",
+                "concat_historyReplaceState": "https://example.com/?__cf_chl_rt_tk=abc"
+            }
+        })
+    );
+
+    // Step 4 (5s challenge mode) omits action/cdata.
+    let step4_challenge = CloudflareTask::builder()
+        .step(CloudflareStep::TURNSTILE_SCRIPT)
+        .turnstile_page("aHRtbA==")
+        .website_url("https://example.com/")
+        .first_flow_data_5s_payload(json!({"state": "s3"}))
+        .first_flow_data_5s_turn_page_url("https://challenges.cloudflare.com/turn")
+        .main_body(main_body.clone())
+        .build();
+    assert_eq!(
+        serde_json::to_value(&step4_challenge)?,
+        json!({
+            "step": 4,
+            "turnstile_page": "aHRtbA==",
+            "websiteURL": "https://example.com/",
+            "first_flow_data_5s_payload": {"state": "s3"},
+            "first_flow_data_5s_turnPageUrl": "https://challenges.cloudflare.com/turn",
+            "main_body": {
+                "payload": "bWFpbi1vcHRz",
+                "url": "/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1",
+                "cH": "ch-value",
+                "cUPMDTk": "/?__cf_chl_tk=abc",
+                "concat_historyReplaceState": "https://example.com/?__cf_chl_rt_tk=abc"
+            }
+        })
+    );
+
+    // Step 4 (standalone Turnstile mode) sends action/cdata and omits main_body.
+    let step4_turnstile = CloudflareTask::builder()
+        .step(CloudflareStep::TURNSTILE_SCRIPT)
+        .turnstile_page("aHRtbA==")
+        .website_url("https://dash.cloudflare.com/login")
+        .first_flow_data_5s_turn_page_url("https://challenges.cloudflare.com/turnstile")
+        .action("login")
+        .cdata("")
+        .build();
+    assert_eq!(
+        serde_json::to_value(&step4_turnstile)?,
+        json!({
+            "step": 4,
+            "turnstile_page": "aHRtbA==",
+            "websiteURL": "https://dash.cloudflare.com/login",
+            "first_flow_data_5s_turnPageUrl": "https://challenges.cloudflare.com/turnstile",
+            "action": "login",
+            "cdata": ""
+        })
+    );
+
+    // Step 5: Turnstile first flow.
+    let step5 = CloudflareTask::builder()
+        .step(CloudflareStep::TURNSTILE_FIRST_FLOW)
+        .website_url("https://example.com/")
+        .turnstile_first_flow("ts-flow-resp")
+        .first_flow_data_5s_turn_page_url("https://challenges.cloudflare.com/turn")
+        .turnstile_script(turnstile_script.clone())
+        .build();
+    assert_eq!(
+        serde_json::to_value(&step5)?,
+        json!({
+            "step": 5,
+            "websiteURL": "https://example.com/",
+            "turnstile_first_flow": "ts-flow-resp",
+            "first_flow_data_5s_turnPageUrl": "https://challenges.cloudflare.com/turn",
+            "turnstile_script": {
+                "payload": {"state": "ts-4"},
+                "second_flow_url": "https://challenges.cloudflare.com/flow/2",
+                "TurnstilecH": "ts-ch",
+                "encodePayload": "enc-4"
+            }
+        })
+    );
+
+    // Step 6: Big array payload.
+    let step6 = CloudflareTask::builder()
+        .step(CloudflareStep::BIG_ARRAY_PAYLOAD)
+        .turnstile_first_flow_data_payload(json!({"state": "s5"}))
+        .png_base64("iVBORw==")
+        .ok_token("")
+        .status("status_200")
+        .turnstile_script_payload(json!({"state": "ts-4"}))
+        .build();
+    assert_eq!(
+        serde_json::to_value(&step6)?,
+        json!({
+            "step": 6,
+            "turnstile_first_flow_data_payload": {"state": "s5"},
+            "png_base64": "iVBORw==",
+            "ok_token": "",
+            "status": "status_200",
+            "turnstile_script_payload": {"state": "ts-4"}
+        })
+    );
+
+    // Step 7: Conditional click payload.
+    let step7 = CloudflareTask::builder()
+        .step(CloudflareStep::CLICK_PAYLOAD)
+        .big_array_response("large-response")
+        .big_array_payload(json!({"state": "s6"}))
+        .first_flow_data_5s_turn_page_url("https://challenges.cloudflare.com/turn")
+        .turnstile_script(turnstile_script)
+        .build();
+    assert_eq!(
+        serde_json::to_value(&step7)?,
+        json!({
+            "step": 7,
+            "big_array_response": "large-response",
+            "big_array_payload": {"state": "s6"},
+            "first_flow_data_5s_turnPageUrl": "https://challenges.cloudflare.com/turn",
+            "turnstile_script": {
+                "payload": {"state": "ts-4"},
+                "second_flow_url": "https://challenges.cloudflare.com/flow/2",
+                "TurnstilecH": "ts-ch",
+                "encodePayload": "enc-4"
+            }
+        })
+    );
+
+    // Step 8 (5s mode) includes first_flow_data_5s_payload and script_5s_payload.
+    let step8_challenge = CloudflareTask::builder()
+        .step(CloudflareStep::SMALL_FLOW)
+        .small_flow("big-resp")
+        .first_flow_data_5s_payload(json!({"state": "s3"}))
+        .script_5s_payload(json!({"state": "s2"}))
+        .turnstile_script_payload(json!({"state": "ts-4"}))
+        .big_array_payload(json!({"state": "s6"}))
+        .build();
+    assert_eq!(
+        serde_json::to_value(&step8_challenge)?,
+        json!({
+            "step": 8,
+            "small_flow": "big-resp",
+            "first_flow_data_5s_payload": {"state": "s3"},
+            "script_5s_payload": {"state": "s2"},
+            "turnstile_script_payload": {"state": "ts-4"},
+            "big_array_payload": {"state": "s6"}
+        })
+    );
+
+    // Step 8 (standalone Turnstile mode) omits both 5s payloads.
+    let step8_turnstile = CloudflareTask::builder()
+        .step(CloudflareStep::SMALL_FLOW)
+        .small_flow("big-resp")
+        .turnstile_script_payload(json!({"state": "ts-4"}))
+        .big_array_payload(json!({"state": "s6"}))
+        .build();
+    assert_eq!(
+        serde_json::to_value(&step8_turnstile)?,
+        json!({
+            "step": 8,
+            "small_flow": "big-resp",
+            "turnstile_script_payload": {"state": "ts-4"},
+            "big_array_payload": {"state": "s6"}
+        })
+    );
+
+    // Step 9: Final submit body.
+    let step9 = CloudflareTask::builder()
+        .step(CloudflareStep::FINAL_SUBMIT)
+        .small_array_response("small-resp")
+        .script_5s_payload(json!({"state": "s2"}))
+        .main_body(main_body)
+        .build();
+    assert_eq!(
+        serde_json::to_value(&step9)?,
+        json!({
+            "step": 9,
+            "small_array_response": "small-resp",
+            "script_5s_payload": {"state": "s2"},
+            "main_body": {
+                "payload": "bWFpbi1vcHRz",
+                "url": "/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1",
+                "cH": "ch-value",
+                "cUPMDTk": "/?__cf_chl_tk=abc",
+                "concat_historyReplaceState": "https://example.com/?__cf_chl_rt_tk=abc"
+            }
+        })
+    );
+
+    // Step 11: JSD / precursor explicitly preserves boolean false values.
+    let jsd_page = CloudflareJsdPage::builder()
+        .params_r("ray-id")
+        .script_text("anNk")
+        .build();
+    let step11 = CloudflareTask::builder()
+        .step(CloudflareStep::JSD)
+        .sec_ch_ua_full_version("\"157.0.0.0\"")
+        .website_url("https://example.com/")
+        .jsd_page(jsd_page)
+        .is_precursor(false)
+        .build();
+    assert_eq!(
+        serde_json::to_value(&step11)?,
+        json!({
+            "step": 11,
+            "sec_ch_ua_full_version": "\"157.0.0.0\"",
+            "websiteURL": "https://example.com/",
+            "jsd_page": {
+                "params_r": "ray-id",
+                "params_t": "",
+                "params_api": false,
+                "script_text": "anNk"
+            },
+            "is_precursor": false
+        })
+    );
+
+    // Future step numbers stay reachable through CloudflareStep::from + extra.
+    let future_step = CloudflareStep::from(12);
+    assert_eq!(future_step.as_u8(), 12);
+    let mut future = CloudflareTask::builder().step(future_step).build();
+    future.extra.insert("newParam".to_owned(), json!(true));
+    assert_eq!(
+        serde_json::to_value(&future)?,
+        json!({"step": 12, "newParam": true})
     );
     Ok(())
 }

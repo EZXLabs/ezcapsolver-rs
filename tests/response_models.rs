@@ -1,11 +1,11 @@
 //! Integration tests for response and solution modeling.
 
 use ezcapsolver::{
-    AkamaiSbsdSolution, AkamaiWebSolution, Cloudflare5sSolution, CloudflareTurnstileSolution,
-    DataDomeSolution, Error, EzError, FunCaptchaClassificationSolution, FunCaptchaSolution,
-    HcaptchaClassificationSolution, HcaptchaSolution, IncapsulaSolution, PerimeterXSolution,
-    ReClassificationSolution, RecaptchaSolution, Solution, TaskResult, TaskStatus,
-    TlsForwardSolution,
+    AkamaiSbsdSolution, AkamaiWebSolution, Cloudflare5sSolution, CloudflareSolution,
+    CloudflareTurnstileScript, CloudflareTurnstileSolution, DataDomeSolution, Error, EzError,
+    FunCaptchaClassificationSolution, FunCaptchaSolution, HcaptchaClassificationSolution,
+    HcaptchaSolution, IncapsulaSolution, PerimeterXSolution, ReClassificationSolution,
+    RecaptchaSolution, Solution, TaskResult, TaskStatus, TlsForwardSolution,
 };
 use serde_json::{Value, json};
 
@@ -217,6 +217,11 @@ fn every_solution_model_keeps_unmodelled_worker_fields() -> Result<(), serde_jso
     let data_dome: DataDomeSolution =
         serde_json::from_value(json!({"url": "https://example.com", "futureField": []}))?;
     assert_eq!(data_dome.extra["futureField"], json!([]));
+
+    let cloudflare: CloudflareSolution =
+        serde_json::from_value(json!({"now_version": "b", "futureField": "v"}))?;
+    assert_eq!(cloudflare.now_version.as_deref(), Some("b"));
+    assert_eq!(cloudflare.extra["futureField"], json!("v"));
 
     let classification: ReClassificationSolution =
         serde_json::from_value(json!({"type": "single", "hasObject": true, "futureField": 2}))?;
@@ -482,6 +487,26 @@ fn no_solution_lets_a_pass_through_value_shadow_a_declared_field() -> Result<(),
         Cloudflare5sSolution => json!({
             "header": {}, "cookies": {}, "tlsVersion": "v", "body": "b", "sToken": "s"
         }),
+        CloudflareSolution => json!({
+            "user_agent": "ua",
+            "sec_ch_ua": "ch",
+            "sec_ch_ua_full_version": "157",
+            "sec_ch_ua_full_version_list": "list",
+            "accept_language": "en-US",
+            "sec_ch_ua_platform_version": "15.0.0",
+            "now_version": "b",
+            "payload": {"k": 1},
+            "encodePayload": "enc",
+            "first_flow_url": "https://example.com/1",
+            "turnPageUrl": "https://challenges.cloudflare.com/p",
+            "second_flow_url": "https://challenges.cloudflare.com/2",
+            "TurnstilecH": "tch",
+            "token_url": "https://challenges.cloudflare.com/t",
+            "status_url": "https://challenges.cloudflare.com/s",
+            "socket": false,
+            "png_url": "https://challenges.cloudflare.com/i.png",
+            "finally_url": "https://example.com/jsd"
+        }),
         HcaptchaSolution => json!({"generated_pass_UUID": "u"}),
         PerimeterXSolution => json!({"_px3": "p"}),
         AkamaiWebSolution => json!({"payload": "p"}),
@@ -607,4 +632,115 @@ fn the_identifier_of_a_billed_task_is_reachable_from_one_place() {
         Error::UnexpectedResponse("no task was ever created".to_owned()).task_id(),
         None
     );
+}
+
+#[test]
+fn every_cloudflare_step_decodes_into_one_structure() -> Result<(), Box<dyn std::error::Error>> {
+    // Step 1: UA and Client Hints.
+    let step1: CloudflareSolution = serde_json::from_value(json!({
+        "user_agent": "Mozilla/5.0",
+        "sec_ch_ua": "\"Chromium\";v=\"157\"",
+        "sec_ch_ua_full_version": "\"157.0.0.0\"",
+        "sec_ch_ua_full_version_list": "\"Chromium\";v=\"157.0.0.0\"",
+        "accept_language": "en-US,en;q=0.9",
+        "sec_ch_ua_platform_version": "\"15.0.0\""
+    }))?;
+    assert_eq!(step1.user_agent.as_deref(), Some("Mozilla/5.0"));
+    assert_eq!(
+        step1.sec_ch_ua_full_version.as_deref(),
+        Some("\"157.0.0.0\"")
+    );
+    assert!(step1.to_turnstile_script().is_none());
+    assert!(step1.extra.is_empty());
+
+    // Step 2: 5s first script response.
+    let step2: CloudflareSolution = serde_json::from_value(json!({
+        "payload": {"token": 1},
+        "first_flow_url": "https://example.com/flow/1",
+        "encodePayload": "enc-2"
+    }))?;
+    assert_eq!(step2.payload, Some(json!({"token": 1})));
+    assert_eq!(
+        step2.first_flow_url.as_deref(),
+        Some("https://example.com/flow/1")
+    );
+    assert_eq!(step2.encode_payload.as_deref(), Some("enc-2"));
+
+    // Step 3: 5s first flow response.
+    let step3: CloudflareSolution = serde_json::from_value(json!({
+        "payload": [1, 2, 3],
+        "turnPageUrl": "https://challenges.cloudflare.com/turn"
+    }))?;
+    assert_eq!(step3.payload, Some(json!([1, 2, 3])));
+    assert_eq!(
+        step3.turn_page_url.as_deref(),
+        Some("https://challenges.cloudflare.com/turn")
+    );
+
+    // Step 4: Turnstile script response + helper conversion for steps 5 and 7.
+    let step4_raw = json!({
+        "payload": {"ctx": "abc"},
+        "second_flow_url": "https://challenges.cloudflare.com/flow/2",
+        "TurnstilecH": "ts-ch",
+        "encodePayload": "enc-4"
+    });
+    let step4: CloudflareSolution = serde_json::from_value(step4_raw.clone())?;
+    assert_eq!(
+        step4.to_turnstile_script(),
+        Some(CloudflareTurnstileScript {
+            payload: json!({"ctx": "abc"}),
+            second_flow_url: "https://challenges.cloudflare.com/flow/2".to_owned(),
+            turnstile_ch: "ts-ch".to_owned(),
+            encode_payload: "enc-4".to_owned(),
+        })
+    );
+    // Unset optional fields stay omitted on re-serialization.
+    assert_eq!(serde_json::to_value(&step4)?, step4_raw);
+
+    // Step 5: Turnstile probe URLs.
+    let step5: CloudflareSolution = serde_json::from_value(json!({
+        "payload": "opaque-string-state",
+        "token_url": "https://challenges.cloudflare.com/token",
+        "status_url": "https://challenges.cloudflare.com/status",
+        "socket": false,
+        "png_url": "https://challenges.cloudflare.com/img.png"
+    }))?;
+    assert_eq!(step5.payload, Some(json!("opaque-string-state")));
+    assert_eq!(step5.socket, Some(false));
+    assert_eq!(
+        step5.png_url.as_deref(),
+        Some("https://challenges.cloudflare.com/img.png")
+    );
+
+    // Steps 6..9: encodePayload (+ payload on step 6).
+    let step6: CloudflareSolution = serde_json::from_value(json!({
+        "payload": {"k": "v"},
+        "encodePayload": "enc-6"
+    }))?;
+    assert_eq!(step6.encode_payload.as_deref(), Some("enc-6"));
+
+    let step8: CloudflareSolution = serde_json::from_value(json!({
+        "encodePayload": "0.turnstile-token"
+    }))?;
+    assert_eq!(step8.encode_payload.as_deref(), Some("0.turnstile-token"));
+    assert_eq!(
+        serde_json::to_value(&step8)?,
+        json!({"encodePayload": "0.turnstile-token"})
+    );
+
+    // Step 10: Turnstile version.
+    let step10: CloudflareSolution = serde_json::from_value(json!({"now_version": "b"}))?;
+    assert_eq!(step10.now_version.as_deref(), Some("b"));
+
+    // Step 11: JSD response.
+    let step11: CloudflareSolution = serde_json::from_value(json!({
+        "finally_url": "https://example.com/cdn-cgi/challenge-platform/h/b/jsd/r/123",
+        "encodePayload": "enc-jsd"
+    }))?;
+    assert_eq!(
+        step11.finally_url.as_deref(),
+        Some("https://example.com/cdn-cgi/challenge-platform/h/b/jsd/r/123")
+    );
+    assert_eq!(step11.encode_payload.as_deref(), Some("enc-jsd"));
+    Ok(())
 }

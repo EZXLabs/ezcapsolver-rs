@@ -73,6 +73,7 @@ EZCaptchaSolver Rust SDK 是 [EZXLabs](https://ezxlabs.com) 维护的开源 Rust
 | :-: | :---: | :-: | --- |
 | `CloudFlare5STask` | async | [示例](#CloudFlare5STask) | [Cloudflare 5 秒盾](https://ezxlabs.com/zh/products/cloudflare-5s)，**必须**传 `proxy`；返回浏览器状态而非 token |
 | `CloudFlareTurnstileTask` | async | [示例](#CloudFlareTurnstileTask) | [Cloudflare Turnstile](https://ezxlabs.com/zh/products/cloudflare-turnstile)，返回 token |
+| `CloudFlareTaskProxyless` | sync | [示例](#CloudFlareTaskProxyless) | 无代理多步流程，覆盖 5 秒盾、独立 Turnstile 和 JSD，靠 `step` 区分；访问目标站点的请求都由你自己的客户端发出 |
 
 ### [Akamai](https://ezxlabs.com/zh/products/akamai)
 
@@ -590,6 +591,52 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
   let solved = client.solve_cloudflare_turnstile_task(&task).await?;
 
   println!("token = {}", solved.solution.token);
+  Ok(())
+}
+```
+
+<a id="CloudFlareTaskProxyless"></a>
+
+#### CloudFlareTaskProxyless
+
+这个任务里服务端不访问目标站点。每一步告诉你下一个要发的请求，由你自己的客户端发出，再把响应交给后面的
+步骤。这些请求要带上第 1 步返回的请求头，客户端的 TLS 指纹也要和那个浏览器一致。所有步骤共用
+`CloudflareTask`，靠 `step` 区分，builder 要求必须指定：
+
+- 5 秒盾走第 2 到 9 步；第 6 步载荷的响应达到 12000 个字符时才需要第 7 步。
+- 独立 Turnstile 先走第 10 步，再走第 4 到 8 步，第 8 步返回 token。第 4 步要同时发 `action` 和
+  `cdata`，组件没设置的传空字符串。
+- JSD 或 precursor 页面走第 11 步。
+
+第 1 步和第 10 步的结果会过期：某一步报 UA 或 Turnstile 版本不受支持时，重跑对应的那一步。完整的
+Turnstile 流程见 [`examples/cloud_flare_task_proxyless.rs`](./examples/cloud_flare_task_proxyless.rs)。
+
+```rust,no_run
+use ezcapsolver::{AsyncEzCapSolverClient, CloudflareStep, CloudflareTask};
+
+async fn run(client: &AsyncEzCapSolverClient, page_b64: String, page_url: String) -> Result<(), Box<dyn std::error::Error>> {
+  // 第一步：访问目标站点的每个请求都要扮演的浏览器。
+  let browser = client
+      .sync_solve_cloudflare_task_proxyless(&CloudflareTask::ua_version())
+      .await?
+      .solution;
+  println!("user agent = {:?}", browser.user_agent);
+
+  // 独立 Turnstile 第四步：传入从 `page_url` 加载到的页面。
+  let task = CloudflareTask::builder()
+      .step(CloudflareStep::TURNSTILE_SCRIPT)
+      .website_url("https://example.com/")
+      .turnstile_page(page_b64)
+      .first_flow_data_5s_turn_page_url(page_url)
+      .action("login")
+      .cdata("")
+      .build();
+  let solution = client.sync_solve_cloudflare_task_proxyless(&task).await?.solution;
+
+  // 把 `encode_payload` 提交到 `second_flow_url`，再把响应连同整个 script 交给第五步。
+  if let Some(script) = solution.to_turnstile_script() {
+      println!("提交到 {}", script.second_flow_url);
+  }
   Ok(())
 }
 ```

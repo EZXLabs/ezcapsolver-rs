@@ -1,9 +1,10 @@
 use super::EzCapSolverClient;
 use crate::{
-    AkamaiSbsdTask, AkamaiWebTask, Cloudflare5sTask, CloudflareTurnstileTask, DataDomeTagsTask,
-    DataDomeTask, FunCaptchaClassificationTask, FunCaptchaTask, HcaptchaClassificationTask,
-    HcaptchaTask, IncapsulaTask, PerimeterXTask, RecaptchaV2ClassificationTask, RecaptchaV2Task,
-    RecaptchaV3Task, Result, Solved, TaskType, TlsForwardTask,
+    AkamaiSbsdTask, AkamaiWebTask, Cloudflare5sTask, CloudflareTask, CloudflareTurnstileTask,
+    DataDomeTagsTask, DataDomeTask, FunCaptchaClassificationTask, FunCaptchaTask,
+    HcaptchaClassificationTask, HcaptchaTask, IncapsulaTask, PerimeterXTask,
+    RecaptchaV2ClassificationTask, RecaptchaV2Task, RecaptchaV3Task, Result, Solved, TaskType,
+    TlsForwardTask,
     task_solvers::{decode_sync_result, for_each_task_solver},
 };
 
