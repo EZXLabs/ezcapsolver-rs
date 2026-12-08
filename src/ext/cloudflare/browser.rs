@@ -249,11 +249,21 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
-/// Adds headers to a request in order.
+/// Adds headers to a request and has them sent in the listed order.
+///
+/// The preset's Chrome header order outranks the order headers are added in,
+/// and would move every header it does not know (`cf-chl`, the full client
+/// hints) behind the ones it does. Setting the list as the request's own
+/// header order keeps the reference flow's order; anything the list leaves
+/// out, such as the jar's cookies or an automatic content length, follows it.
 fn with_headers(request: RequestBuilder, headers: Headers) -> RequestBuilder {
-    headers.iter().fold(request, |request, (name, value)| {
-        request.header(name, value)
-    })
+    let order = headers.iter().map(|(name, _)| *name).collect();
+    headers
+        .iter()
+        .fold(request, |request, (name, value)| {
+            request.header(name, value)
+        })
+        .header_order(order)
 }
 
 /// One header, from anything that reads as its value.
@@ -587,7 +597,10 @@ impl CloudflareBrowser {
 
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
+    use std::{
+        io::{Read as _, Write as _},
+        net::{TcpListener, TcpStream},
+    };
 
     use super::*;
     use crate::Error;
@@ -987,6 +1000,128 @@ mod tests {
             source = cause.source();
         }
         assert!(!chain.contains("secret"), "{chain}");
+        Ok(())
+    }
+
+    /// Starts a local server that answers each request with the head it
+    /// received, and returns the address to send to.
+    fn echo_server() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the echo server");
+        let port = listener.local_addr().expect("echo server address").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                echo(stream);
+            }
+        });
+        format!("http://127.0.0.1:{port}/")
+    }
+
+    /// Answers one request with its head as the body, and sets a cookie so
+    /// the jar has one to send afterwards.
+    fn echo(mut stream: TcpStream) {
+        let mut received = Vec::new();
+        let mut chunk = [0_u8; 8192];
+        let head_end = loop {
+            if let Some(end) = received.windows(4).position(|window| window == b"\r\n\r\n") {
+                break end;
+            }
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(read) => received.extend_from_slice(&chunk[..read]),
+            }
+        };
+        let head = String::from_utf8_lossy(&received[..head_end]).into_owned();
+        // Read the whole body first: closing with unread bytes resets the
+        // connection before the client sees the answer.
+        let mut unread = content_length(&head).saturating_sub(received.len() - head_end - 4);
+        while unread > 0 {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => unread = unread.saturating_sub(read),
+            }
+        }
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nset-cookie: echo=1; Path=/\r\nconnection: close\r\n\r\n{head}",
+            head.len()
+        );
+        let _ = stream.write_all(answer.as_bytes());
+    }
+
+    /// The `Content-Length` a request head announces, zero when it has none.
+    fn content_length(head: &str) -> usize {
+        head.lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, value)| value.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The header names an echoed request arrived with, in arrival order.
+    fn arrived(reply: &Reply) -> Vec<String> {
+        reply
+            .text()
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, _)| name.to_ascii_lowercase())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn headers_leave_in_the_listed_order() -> crate::Result<()> {
+        let url = echo_server();
+        let browser = Browser::open(identity(UA_157), None)?;
+        // Puts a cookie in the jar, so the cookie slots are filled.
+        browser.get(&url, Vec::new()).await?;
+
+        let (site, page) = ("https://example.com", "https://example.com/");
+        let id = identity(UA_157);
+        let cases: [(&str, Headers, Option<&str>); 12] = [
+            ("navigation", id.navigation(), None),
+            ("get_5s_script", id.challenge_script(page), None),
+            (
+                "get_5s_first_flow / post_small_array_payload",
+                id.challenge_flow("body", "ch", site, page),
+                Some("body"),
+            ),
+            ("get_turnstile_page", id.turnstile_page(page), None),
+            (
+                "get_turnstile_first_flow / post_click_array_payload",
+                id.turnstile_flow("body", "ts-ch", page, true),
+                Some("body"),
+            ),
+            (
+                "post_big_array_payload",
+                id.turnstile_flow("body", "ts-ch", page, false),
+                Some("body"),
+            ),
+            ("get_status", id.status_probe(), None),
+            ("get_png", id.image_probe(page), None),
+            ("get_ok_token", id.token_probe(), None),
+            (
+                "send_hash",
+                id.challenge_submit("md=1", site, page),
+                Some("md=1"),
+            ),
+            ("scrawl_jsd_page", id.jsd_script(), None),
+            ("solve_jsd", id.jsd_submit(site), Some("payload")),
+        ];
+        for (label, headers, body) in cases {
+            let listed = names(&headers);
+            let reply = match body {
+                Some(body) => browser.post(&url, headers, body).await?,
+                None => browser.get(&url, headers).await?,
+            };
+            let arrived = arrived(&reply);
+            // What the list leaves out (host, the jar's cookie, an automatic
+            // content length) follows it.
+            let head: Vec<&str> = arrived
+                .iter()
+                .take(listed.len())
+                .map(String::as_str)
+                .collect();
+            assert_eq!(head, listed, "{label} arrived as {arrived:?}");
+        }
         Ok(())
     }
 }
