@@ -25,6 +25,9 @@ pub struct AsyncEzCapSolverClient {
     client_key_header: HeaderValue,
     config: ClientConfig,
     http: reqwest::Client,
+    /// What the Cloudflare workflows asked the service for, shared with clones.
+    #[cfg(feature = "cf")]
+    pub(crate) cloudflare: std::sync::Arc<crate::ext::CloudflareVersions>,
 }
 
 impl fmt::Debug for AsyncEzCapSolverClient {
@@ -59,6 +62,8 @@ impl AsyncEzCapSolverClient {
             client_key_header,
             config,
             http,
+            #[cfg(feature = "cf")]
+            cloudflare: std::sync::Arc::default(),
         })
     }
 
@@ -87,6 +92,8 @@ impl AsyncEzCapSolverClient {
             client_key_header,
             config,
             http,
+            #[cfg(feature = "cf")]
+            cloudflare: std::sync::Arc::default(),
         })
     }
 

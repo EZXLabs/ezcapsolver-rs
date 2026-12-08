@@ -11,13 +11,16 @@ mod address;
 mod browser;
 mod literal;
 mod page;
+mod versions;
 mod workflow;
+
+pub(crate) use versions::CloudflareVersions;
 
 /// A page that may sit behind a Cloudflare challenge, and how to reach it.
 ///
-/// The browser identity is not chosen here: every run asks the service which
-/// User-Agent and Client Hints it supports, presents that browser, and hands
-/// it back in [`CloudflareClearance::browser`].
+/// The browser identity is not chosen here: the client asks the service which
+/// User-Agent and Client Hints it supports, presents that browser on every
+/// run, and hands it back in [`CloudflareClearance::browser`].
 #[derive(Clone, bon::Builder)]
 #[builder(on(String, into))]
 pub struct CloudflareChallenge {
