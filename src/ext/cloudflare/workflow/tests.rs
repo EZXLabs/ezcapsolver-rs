@@ -2,31 +2,34 @@
 //! standing in for the EzCaptchaSolver API and for Cloudflare.
 //!
 //! The challenge workflow is covered in `tests/ext_cloudflare_workflow.rs`;
-//! this one lives here because its first page comes from a fixed Cloudflare
+//! this one lives here because its widget page comes from a fixed Cloudflare
 //! origin, which only the private entry point can redirect.
 
-use std::net::TcpListener;
+use std::{
+    net::TcpListener,
+    sync::{Arc, Mutex},
+};
 
 use base64::engine::general_purpose::STANDARD;
+use lkrequest::RedirectPolicy;
 use mockito::{Matcher, Mock, Server, ServerGuard};
 use serde_json::{Value, json};
+use tracing::subscriber::DefaultGuard;
 
 use super::*;
 use crate::ClientConfig;
 
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
-const UA_157: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nimage";
 const TURNSTILE_PAGE: &str = "<html>turnstile</html>";
-const PAGE_PATH: &str =
-    r"^/cdn-cgi/challenge-platform/h/b/turnstile/f/av0/rch/[a-z0-9]{5}/0x4AAA/light/fbE/new/normal";
-/// The widget's page at Turnstile version `a`, which the service retires.
-const RETIRED_PAGE_PATH: &str =
-    r"^/cdn-cgi/challenge-platform/h/a/turnstile/f/av0/rch/[a-z0-9]{5}/0x4AAA/light/fbE/new/normal";
+/// The page the widget sits on.
+const WEBSITE_URL: &str = "https://example.com/login";
 
 /// How one Turnstile run behaves at the probes.
 struct Scenario {
+    /// The Turnstile version step 10 names.
+    version: &'static str,
     /// Where step 5 points the token probe.
     token_url: String,
     /// What step 6 should receive as `ok_token`.
@@ -46,22 +49,45 @@ fn client(server: &ServerGuard) -> Result<AsyncEzCapSolverClient> {
     )
 }
 
-/// The widget every run solves.
-fn widget() -> CloudflareTurnstile {
-    CloudflareTurnstile::builder()
-        .website_url("https://example.com/login")
-        .website_key("0x4AAA")
-        .action("login")
+/// A session the way a caller builds one, with redirects off.
+fn session() -> Session {
+    lkrequest::Client::builder()
+        .build()
+        .session()
+        .redirect_policy(RedirectPolicy::None)
         .build()
 }
 
-/// Step 1's answer: a Chrome 157 browser.
-fn identity() -> Value {
+/// The widget every run solves.
+fn widget() -> Widget<'static> {
+    Widget {
+        website_key: "0x4AAA",
+        action: "login",
+        cdata: "",
+    }
+}
+
+/// The path of the widget's page at Turnstile version `version`, as a regex.
+fn page_path(version: &str) -> String {
+    format!(
+        r"^/cdn-cgi/challenge-platform/h/{version}/turnstile/f/av0/rch/[a-z0-9]{{5}}/0x4AAA/light/fbE/new/normal"
+    )
+}
+
+/// The user agent of Chrome `major`.
+fn user_agent(major: u16) -> String {
+    format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+    )
+}
+
+/// Step 1's answer: a Chrome `major` browser.
+fn identity(major: u16) -> Value {
     json!({
-        "user_agent": UA_157,
-        "sec_ch_ua": "\"Chromium\";v=\"157\"",
-        "sec_ch_ua_full_version": "\"157.0.0.0\"",
-        "sec_ch_ua_full_version_list": "\"Chromium\";v=\"157.0.0.0\"",
+        "user_agent": user_agent(major),
+        "sec_ch_ua": format!("\"Chromium\";v=\"{major}\""),
+        "sec_ch_ua_full_version": format!("\"{major}.0.0.0\""),
+        "sec_ch_ua_full_version_list": format!("\"Chromium\";v=\"{major}.0.0.0\""),
         "accept_language": "en-US,en;q=0.9",
         "sec_ch_ua_platform_version": "\"15.0.0\""
     })
@@ -104,12 +130,80 @@ async fn refuse(server: &mut ServerGuard, task: Matcher, code: &str) -> Mock {
         .await
 }
 
+/// Serves the widget's page at Turnstile version `version`, and refuses step
+/// 4 on it with `code`.
+async fn refused_page(server: &mut ServerGuard, version: &str, code: &str) -> [Mock; 2] {
+    [
+        server
+            .mock("GET", Matcher::Regex(page_path(version)))
+            .with_body(TURNSTILE_PAGE)
+            .create_async()
+            .await,
+        refuse(
+            server,
+            Matcher::AllOf(vec![
+                step(4, json!({})),
+                Matcher::Regex(format!("/h/{version}/turnstile/")),
+            ]),
+            code,
+        )
+        .await,
+    ]
+}
+
+/// Whether `result` is the service refusing a step with error code `code`.
+fn refused<T>(result: &Result<T>, code: &str) -> bool {
+    matches!(result, Err(Error::EzError(error)) if error.error_code.as_deref() == Some(code))
+}
+
 /// A local port nothing listens on.
 fn closed_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
         .map(|address| address.port())
         .unwrap_or(9)
+}
+
+/// What this crate logs at warning level or above while a capture is on.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    /// Collects every event on this thread until the guard drops.
+    fn capture(&self) -> DefaultGuard {
+        let logs = self.clone();
+        tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(move || logs.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .finish(),
+        )
+    }
+
+    /// The lines this crate wrote.
+    fn lines(&self) -> Vec<String> {
+        let written = self.0.lock().expect("the log buffer").clone();
+        String::from_utf8_lossy(&written)
+            .lines()
+            .filter(|line| line.contains("ezcapsolver"))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .expect("the log buffer")
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Every API step and Cloudflare endpoint one run touches.
@@ -125,17 +219,24 @@ async fn turnstile_site(server: &mut ServerGuard, scenario: Scenario) -> Vec<Moc
         "TurnstilecH": "ts-ch",
         "encodePayload": "enc-4"
     });
+    let path = page_path(scenario.version);
     let page_url = format!(
         r#""first_flow_data_5s_turnPageUrl":"{}{}\?lang=auto""#,
         regex::escape(&url),
-        &PAGE_PATH[1..]
+        &path[1..]
     );
 
     vec![
-        answer(server, step(1, json!({})), identity(), 1).await,
-        answer(server, step(10, json!({})), json!({"now_version": "b"}), 1).await,
+        answer(server, step(1, json!({})), identity(157), 1).await,
+        answer(
+            server,
+            step(10, json!({})),
+            json!({"now_version": scenario.version}),
+            1,
+        )
+        .await,
         server
-            .mock("GET", Matcher::Regex(PAGE_PATH.to_owned()))
+            .mock("GET", Matcher::Regex(path))
             .with_body(TURNSTILE_PAGE)
             .create_async()
             .await,
@@ -236,29 +337,37 @@ async fn turnstile_site(server: &mut ServerGuard, scenario: Scenario) -> Vec<Moc
     ]
 }
 
+/// A run that gets through the probes to step 8, at Turnstile version
+/// `version`, with a token probe this server answers.
+fn completing(url: &str, version: &'static str) -> Scenario {
+    Scenario {
+        version,
+        token_url: format!("{url}/probe/token"),
+        ok_token: "peek",
+        image_type: "image/png",
+        completes: true,
+    }
+}
+
+/// Checks that every mock was hit as often as expected.
+async fn assert_all(mocks: &[Mock]) {
+    for mock in mocks {
+        mock.assert_async().await;
+    }
+}
+
 #[tokio::test]
 async fn a_turnstile_run_returns_the_step_8_token() -> TestResult {
     let mut server = Server::new_async().await;
     let url = server.url();
-    let mocks = turnstile_site(
-        &mut server,
-        Scenario {
-            token_url: format!("{url}/probe/token"),
-            ok_token: "peek",
-            image_type: "image/png",
-            completes: true,
-        },
-    )
-    .await;
+    let mocks = turnstile_site(&mut server, completing(&url, "b")).await;
 
     let token = client(&server)?
-        .turnstile_workflow_at(&widget(), &url)
+        .turnstile_workflow_at(&session(), WEBSITE_URL, &widget(), &url)
         .await?;
     assert_eq!(token.token, "0.token-value");
-    assert_eq!(token.browser.user_agent, UA_157);
-    for mock in &mocks {
-        mock.assert_async().await;
-    }
+    assert_eq!(token.browser.user_agent, user_agent(157));
+    assert_all(&mocks).await;
     Ok(())
 }
 
@@ -271,19 +380,16 @@ async fn a_broken_token_probe_still_finishes_the_run() -> TestResult {
         Scenario {
             token_url: format!("http://127.0.0.1:{}/probe/token", closed_port()),
             ok_token: "",
-            image_type: "image/png",
-            completes: true,
+            ..completing(&url, "b")
         },
     )
     .await;
 
     let token = client(&server)?
-        .turnstile_workflow_at(&widget(), &url)
+        .turnstile_workflow_at(&session(), WEBSITE_URL, &widget(), &url)
         .await?;
     assert_eq!(token.token, "0.token-value");
-    for mock in &mocks {
-        mock.assert_async().await;
-    }
+    assert_all(&mocks).await;
     Ok(())
 }
 
@@ -294,24 +400,21 @@ async fn a_probe_image_that_is_not_a_png_fails_the_run() -> TestResult {
     let mocks = turnstile_site(
         &mut server,
         Scenario {
-            token_url: format!("{url}/probe/token"),
-            ok_token: "peek",
             image_type: "text/html; charset=utf-8",
             completes: false,
+            ..completing(&url, "b")
         },
     )
     .await;
 
     let result = client(&server)?
-        .turnstile_workflow_at(&widget(), &url)
+        .turnstile_workflow_at(&session(), WEBSITE_URL, &widget(), &url)
         .await;
     assert!(
         matches!(&result, Err(Error::Cloudflare(message)) if message.contains("text/html")),
         "{result:?}"
     );
-    for mock in &mocks {
-        mock.assert_async().await;
-    }
+    assert_all(&mocks).await;
     Ok(())
 }
 
@@ -319,7 +422,7 @@ async fn a_probe_image_that_is_not_a_png_fails_the_run() -> TestResult {
 async fn steps_1_and_10_are_asked_once_per_client() -> TestResult {
     let mut server = Server::new_async().await;
     let mocks = [
-        answer(&mut server, step(1, json!({})), identity(), 1).await,
+        answer(&mut server, step(1, json!({})), identity(157), 1).await,
         answer(
             &mut server,
             step(10, json!({})),
@@ -332,12 +435,13 @@ async fn steps_1_and_10_are_asked_once_per_client() -> TestResult {
     let client = client(&server)?;
     // A clone shares what the original asked for.
     for client in [client.clone(), client] {
-        assert_eq!(client.cloudflare_browser().await?.user_agent, UA_157);
+        assert_eq!(
+            client.cloudflare_browser().await?.user_agent,
+            user_agent(157)
+        );
         assert_eq!(*client.cloudflare_turnstile_version().await?, "b");
     }
-    for mock in &mocks {
-        mock.assert_async().await;
-    }
+    assert_all(&mocks).await;
     Ok(())
 }
 
@@ -355,41 +459,120 @@ async fn a_retired_turnstile_version_is_replaced_and_the_widget_retried_once() -
             1,
         )
         .await,
-        server
-            .mock("GET", Matcher::Regex(RETIRED_PAGE_PATH.to_owned()))
-            .with_body(TURNSTILE_PAGE)
-            .create_async()
+    ];
+    mocks.extend(refused_page(&mut server, "a", TURNSTILE_VERSION_NOT_SUPPORTED).await);
+    // Its step 1 expects one hit: the retry keeps the browser.
+    mocks.extend(turnstile_site(&mut server, completing(&url, "b")).await);
+
+    let token = client(&server)?
+        .turnstile_workflow_at(&session(), WEBSITE_URL, &widget(), &url)
+        .await?;
+    assert_eq!(token.token, "0.token-value");
+    assert_all(&mocks).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_turnstile_version_refused_on_the_retry_is_dropped_too() -> TestResult {
+    let mut server = Server::new_async().await;
+    let url = server.url();
+    // Step 10 names `a`, then `b`, and `turnstile_site` has it name `c` last.
+    let mut mocks = Vec::new();
+    for version in ["a", "b"] {
+        mocks.push(
+            answer(
+                &mut server,
+                step(10, json!({})),
+                json!({"now_version": version}),
+                1,
+            )
             .await,
-        refuse(
+        );
+        mocks.extend(refused_page(&mut server, version, TURNSTILE_VERSION_NOT_SUPPORTED).await);
+    }
+    mocks.extend(turnstile_site(&mut server, completing(&url, "c")).await);
+
+    let client = client(&server)?;
+    let session = session();
+    let first = client
+        .turnstile_workflow_at(&session, WEBSITE_URL, &widget(), &url)
+        .await;
+    assert!(
+        refused(&first, TURNSTILE_VERSION_NOT_SUPPORTED),
+        "{first:?}"
+    );
+    // One retry, not a loop; and the next run starts from a new step 10.
+    let token = client
+        .turnstile_workflow_at(&session, WEBSITE_URL, &widget(), &url)
+        .await?;
+    assert_eq!(token.token, "0.token-value");
+    assert_all(&mocks).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_retired_browser_in_a_turnstile_run_is_dropped_too() -> TestResult {
+    let mut server = Server::new_async().await;
+    let url = server.url();
+    let mut mocks = vec![
+        answer(&mut server, step(1, json!({})), identity(157), 1).await,
+        answer(&mut server, step(1, json!({})), identity(158), 1).await,
+        answer(
             &mut server,
-            Matcher::AllOf(vec![
-                step(4, json!({})),
-                Matcher::Regex("/h/a/turnstile/".to_owned()),
-            ]),
-            "Cloudflare_TURNSTILE_VERSION_NOT_SUPPORTED",
+            step(10, json!({})),
+            json!({"now_version": "b"}),
+            1,
         )
         .await,
     ];
-    // Its step 1 expects one hit: the retry keeps the browser.
-    mocks.extend(
-        turnstile_site(
+    mocks.extend(refused_page(&mut server, "b", UA_NOT_SUPPORTED).await);
+
+    let client = client(&server)?;
+    let result = client
+        .turnstile_workflow_at(&session(), WEBSITE_URL, &widget(), &url)
+        .await;
+    assert!(refused(&result, UA_NOT_SUPPORTED), "{result:?}");
+    // Not retried, and the Turnstile version stays kept, but the browser is
+    // asked for again.
+    assert_eq!(
+        client.cloudflare_browser().await?.user_agent,
+        user_agent(158)
+    );
+    assert_eq!(*client.cloudflare_turnstile_version().await?, "b");
+    assert_all(&mocks).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_step_is_logged_with_its_number() -> TestResult {
+    let mut server = Server::new_async().await;
+    let url = server.url();
+    let mut mocks = vec![
+        answer(&mut server, step(1, json!({})), identity(157), 1).await,
+        answer(
             &mut server,
-            Scenario {
-                token_url: format!("{url}/probe/token"),
-                ok_token: "peek",
-                image_type: "image/png",
-                completes: true,
-            },
+            step(10, json!({})),
+            json!({"now_version": "b"}),
+            1,
         )
         .await,
-    );
+    ];
+    mocks.extend(refused_page(&mut server, "b", "ERROR_SERVICE_UNAVAILABLE").await);
+    let logs = Logs::default();
+    let _capture = logs.capture();
 
-    let token = client(&server)?
-        .turnstile_workflow_at(&widget(), &url)
-        .await?;
-    assert_eq!(token.token, "0.token-value");
-    for mock in &mocks {
-        mock.assert_async().await;
-    }
+    let result = client(&server)?
+        .turnstile_workflow_at(&session(), WEBSITE_URL, &widget(), &url)
+        .await;
+    assert!(refused(&result, "ERROR_SERVICE_UNAVAILABLE"), "{result:?}");
+    // The error does not say which step it came from; the log does, once.
+    let lines = logs.lines();
+    assert!(
+        matches!(lines.as_slice(), [line] if line.contains("cloudflare step failed")
+            && line.contains("step=4")
+            && line.contains("ERROR_SERVICE_UNAVAILABLE")),
+        "{lines:#?}"
+    );
+    assert_all(&mocks).await;
     Ok(())
 }

@@ -14,6 +14,10 @@
 //! | `dd` | [`AsyncEzCapSolverClient::solve_data_dome_workflow`] |
 //! | `cf` | [`AsyncEzCapSolverClient::solve_cloudflare_challenge_workflow`], [`AsyncEzCapSolverClient::solve_cloudflare_turnstile_workflow`] |
 //!
+//! The Cloudflare workflows send through an lkrequest session you build.
+//! [`lkrequest`] is re-exported here, so the session comes from the same
+//! version the workflows take.
+//!
 //! Extensions are new, and their API may still change.
 //!
 //! [`AsyncEzCapSolverClient::solve_data_dome_workflow`]: crate::AsyncEzCapSolverClient::solve_data_dome_workflow
@@ -30,9 +34,11 @@ pub(crate) use cloudflare::CloudflareVersions;
 #[cfg(feature = "cf")]
 #[cfg_attr(docsrs, doc(cfg(feature = "cf")))]
 pub use cloudflare::{
-    CloudflareBrowser, CloudflareChallenge, CloudflareChallengeBuilder, CloudflareClearance,
-    CloudflareOutcome, CloudflareTurnstile, CloudflareTurnstileBuilder, CloudflareTurnstileToken,
+    CloudflareBrowser, CloudflareClearance, CloudflareOutcome, CloudflareTurnstileToken,
 };
 #[cfg(feature = "dd")]
 #[cfg_attr(docsrs, doc(cfg(feature = "dd")))]
 pub use datadome::{DataDomeChallenge, DataDomeChallengeBuilder, DataDomeCookie, DataDomeOutcome};
+#[cfg(feature = "cf")]
+#[cfg_attr(docsrs, doc(cfg(feature = "cf")))]
+pub use lkrequest;

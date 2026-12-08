@@ -1,25 +1,23 @@
-//! The browser side of a Cloudflare run: one cookie-keeping session with a
-//! Chrome TLS fingerprint, and the headers each kind of request carries.
+//! The browser side of a Cloudflare run: the caller's session, and the
+//! headers each kind of request carries.
 //!
 //! Cloudflare compares what each request claims against how it is sent, so
 //! every header set here is the reference flow's dict for that request, in its
-//! order, and the TLS fingerprint follows the Chrome version step 1 names.
+//! order, and the run sends each one in exactly that order, through the
+//! caller's session.
 
-use std::{collections::BTreeMap, error::Error as StdError, fmt, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
-use lkrequest::{ClientPreset, RedirectPolicy, Response, Session, preset, session::RequestBuilder};
-use url::Url;
+use lkrequest::{Response, Session, session::RequestBuilder};
 
 use super::{CloudflareBrowser, address::CHALLENGES_ORIGIN};
 use crate::{Error, Result};
 
 /// Time limit of each browser-side request.
 const BROWSER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// Where the Chrome version starts in a user agent.
-const CHROME_TOKEN: &str = "Chrome/";
 /// `Accept-Encoding` Chrome sends.
 const ACCEPT_ENCODING: &str = "gzip, deflate, br, zstd";
-/// `Accept` of a document navigation and of the final 5-second submission.
+/// `Accept` of the final 5-second submission, a document navigation.
 const DOCUMENT_ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
 /// `Accept` of loading a Turnstile frame.
 const FRAME_ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
@@ -40,8 +38,6 @@ const ARCH: &str = "\"x86\"";
 const MODEL: &str = "\"\"";
 /// `Sec-CH-UA-Mobile`, fixed by the reference flow.
 const MOBILE: &str = "?0";
-/// What replaces proxy credentials in an error message.
-const REDACTED: &str = "[REDACTED]";
 
 /// Request headers, in the order they are sent.
 pub(super) type Headers = Vec<(&'static str, String)>;
@@ -85,52 +81,35 @@ impl Reply {
     }
 }
 
-/// One cookie-keeping session with a Chrome TLS fingerprint, presenting one
-/// browser identity.
+/// Browser side of a run: the caller's session and the identity it presents.
 ///
-/// Redirects are never followed: the JSD flow has to read the redirect of its
-/// script itself, and the final 5-second submission reports one as is.
-pub(super) struct Browser {
-    session: Session,
-    identity: CloudflareBrowser,
-    /// The proxy address, kept only to scrub it out of error messages.
-    proxy: Option<String>,
+/// The session stays the caller's: the run only sends through it, so the
+/// cookies Cloudflare issues land in it.
+pub(super) struct Browser<'a> {
+    session: &'a Session,
+    identity: &'a CloudflareBrowser,
 }
 
-impl Browser {
-    /// Opens the session a run goes through, with the TLS fingerprint of the
-    /// Chrome version `identity` names.
-    pub(super) fn open(identity: CloudflareBrowser, proxy: Option<&str>) -> Result<Self> {
-        let client = lkrequest::Client::builder()
-            .preset(tls_preset(&identity)?)
-            .total_timeout(BROWSER_REQUEST_TIMEOUT)
-            .build();
-        let mut session = client.session().redirect_policy(RedirectPolicy::None);
-        if let Some(proxy) = proxy {
-            session = session.proxy(proxy);
-        }
-        Ok(Self {
-            session: session.build(),
-            identity,
-            proxy: proxy.map(str::to_owned),
-        })
+impl<'a> Browser<'a> {
+    /// Sends through `session`, presenting `identity` on every request.
+    pub(super) fn new(session: &'a Session, identity: &'a CloudflareBrowser) -> Self {
+        Self { session, identity }
     }
 
     /// The browser identity every request presents.
     pub(super) fn identity(&self) -> &CloudflareBrowser {
-        &self.identity
+        self.identity
     }
 
     /// Sends a GET. The status is not checked; the flow reads it itself.
     pub(super) async fn get(&self, url: &str, headers: Headers) -> Result<Reply> {
-        self.send(with_headers(self.session.get(url), headers))
-            .await
+        send("GET", url, with_headers(self.session.get(url), headers)).await
     }
 
     /// Sends a POST with a text body. The status is not checked.
     pub(super) async fn post(&self, url: &str, headers: Headers, body: &str) -> Result<Reply> {
-        self.send(with_headers(self.session.post(url), headers).body(body.to_owned()))
-            .await
+        let request = with_headers(self.session.post(url), headers).body(body.to_owned());
+        send("POST", url, request).await
     }
 
     /// The cookies the session holds for `url`, keeping the first of repeated
@@ -142,105 +121,36 @@ impl Browser {
         }
         cookies
     }
-
-    /// Sends a request and copies its response out.
-    ///
-    /// A failure is rebuilt with the proxy credentials scrubbed out of its
-    /// message and without the original as its source, since printing a
-    /// source chain would bring them back.
-    async fn send(&self, request: RequestBuilder) -> Result<Reply> {
-        match request.send().await {
-            Ok(response) => Ok(Reply::from_response(&response)),
-            Err(error) => {
-                let message = scrub(&describe(&error), self.proxy.as_deref());
-                Err(Error::CloudflareBrowserRequest(Box::new(RequestFailure(
-                    message,
-                ))))
-            }
-        }
-    }
 }
 
-/// A browser-side failure, reduced to a scrubbed message.
-#[derive(Debug)]
-struct RequestFailure(String);
-
-impl fmt::Display for RequestFailure {
-    /// Prints the scrubbed message.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
+/// A browser-side request that failed: which one, and the lkrequest error as
+/// its source.
+#[derive(Debug, thiserror::Error)]
+#[error("{method} {url}: {source}")]
+struct RequestFailure {
+    /// The request method.
+    method: &'static str,
+    /// The address requested.
+    url: String,
+    /// What lkrequest reported.
+    source: lkrequest::error::Error,
 }
 
-impl StdError for RequestFailure {}
-
-/// An error and every source below it, as one line.
-fn describe(error: &(dyn StdError + 'static)) -> String {
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
+/// Sends a request within the time limit and copies its response out.
+async fn send(method: &'static str, url: &str, request: RequestBuilder) -> Result<Reply> {
+    match request.timeout(BROWSER_REQUEST_TIMEOUT).send().await {
+        Ok(response) => Ok(Reply::from_response(&response)),
+        Err(source) => Err(Error::CloudflareBrowserRequest(Box::new(RequestFailure {
+            method,
+            url: url.to_owned(),
+            source,
+        }))),
     }
-    message
-}
-
-/// Replaces every form the proxy credentials could take in `message`: the
-/// whole proxy address, and its password and user-password pair, both as
-/// written and percent-decoded.
-fn scrub(message: &str, proxy: Option<&str>) -> String {
-    let Some(proxy) = proxy else {
-        return message.to_owned();
-    };
-    let mut secrets = vec![proxy.to_owned()];
-    if let Ok(url) = Url::parse(proxy)
-        && let Some(password) = url.password()
-    {
-        let pair = format!("{}:{password}", url.username());
-        for secret in [pair, password.to_owned()] {
-            secrets.push(percent_decode(&secret));
-            secrets.push(secret);
-        }
-    }
-    // Longest first, so a whole address is replaced before a piece of it.
-    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    secrets
-        .iter()
-        .filter(|secret| !secret.is_empty())
-        .fold(message.to_owned(), |scrubbed, secret| {
-            scrubbed.replace(secret.as_str(), REDACTED)
-        })
-}
-
-/// Decodes `%XX` escapes, leaving anything malformed as written.
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        let escaped = (bytes[index] == b'%')
-            .then(|| bytes.get(index + 1..index + 3))
-            .flatten()
-            .and_then(|hex| std::str::from_utf8(hex).ok())
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        match escaped {
-            Some(byte) => {
-                decoded.push(byte);
-                index += 3;
-            }
-            None => {
-                decoded.push(bytes[index]);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 /// Adds headers to a request and has them sent in the listed order.
 ///
-/// The preset's Chrome header order outranks the order headers are added in,
+/// A Chrome preset's header order outranks the order headers are added in,
 /// and would move every header it does not know (`cf-chl`, the full client
 /// hints) behind the ones it does. Setting the list as the request's own
 /// header order keeps the reference flow's order; anything the list leaves
@@ -260,86 +170,9 @@ fn header(name: &'static str, value: impl Into<String>) -> (&'static str, String
     (name, value.into())
 }
 
-/// The TLS fingerprint of the Chrome version `identity` names.
-///
-/// The workflows check it as soon as step 1 answers, so a browser that has
-/// none is never kept for later runs.
-pub(super) fn tls_preset(identity: &CloudflareBrowser) -> Result<ClientPreset> {
-    let major = chrome_major(&identity.user_agent).ok_or_else(|| {
-        Error::Cloudflare(format!(
-            "step 1 returned a user agent that names no Chrome version: `{}`",
-            identity.user_agent
-        ))
-    })?;
-    chrome_preset(major).ok_or_else(|| {
-        Error::Cloudflare(format!(
-            "no TLS fingerprint for Chrome {major}, which step 1 returned; presets exist for 131, and 144 to 158"
-        ))
-    })
-}
-
-/// The Chrome major version a user agent names.
-fn chrome_major(user_agent: &str) -> Option<u16> {
-    let start = user_agent.find(CHROME_TOKEN)? + CHROME_TOKEN.len();
-    let rest = &user_agent[start..];
-    let end = rest
-        .find(|character: char| !character.is_ascii_digit())
-        .unwrap_or(rest.len());
-    rest[..end].parse().ok()
-}
-
-/// The lkrequest preset for a Chrome major version, when it has one.
-///
-/// A copy of the DataDome extension's table, kept separate so the two
-/// extensions can change independently.
-fn chrome_preset(major: u16) -> Option<ClientPreset> {
-    let preset = match major {
-        131 => preset::chrome_131(),
-        144 => preset::chrome_144(),
-        145 => preset::chrome_145(),
-        146 => preset::chrome_146(),
-        147 => preset::chrome_147(),
-        148 => preset::chrome_148(),
-        149 => preset::chrome_149(),
-        150 => preset::chrome_150(),
-        151 => preset::chrome_151(),
-        152 => preset::chrome_152(),
-        153 => preset::chrome_153(),
-        154 => preset::chrome_154(),
-        155 => preset::chrome_155(),
-        156 => preset::chrome_156(),
-        157 => preset::chrome_157(),
-        158 => preset::chrome_158(),
-        _ => return None,
-    };
-    Some(preset)
-}
-
 /// The header set of every browser-side request, each matching the reference
 /// flow function named in its comment.
 impl CloudflareBrowser {
-    /// The first visit to the target page, a top-level document navigation.
-    ///
-    /// The reference flow sends no headers of its own here, so these are what
-    /// Chrome sends for one.
-    pub(super) fn navigation(&self) -> Headers {
-        vec![
-            header("sec-ch-ua", &self.sec_ch_ua),
-            header("sec-ch-ua-mobile", MOBILE),
-            header("sec-ch-ua-platform", PLATFORM),
-            header("upgrade-insecure-requests", "1"),
-            header("user-agent", &self.user_agent),
-            header("accept", DOCUMENT_ACCEPT),
-            header("sec-fetch-site", "none"),
-            header("sec-fetch-mode", "navigate"),
-            header("sec-fetch-user", "?1"),
-            header("sec-fetch-dest", "document"),
-            header("accept-encoding", ACCEPT_ENCODING),
-            header("accept-language", &self.accept_language),
-            header("priority", "u=0, i"),
-        ]
-    }
-
     /// Loading the 5-second challenge script (`get_5s_script`).
     pub(super) fn challenge_script(&self, referer: &str) -> Headers {
         vec![
@@ -605,9 +438,12 @@ impl CloudflareBrowser {
 #[cfg(test)]
 mod tests {
     use std::{
+        error::Error as StdError,
         io::{Read as _, Write as _},
         net::{TcpListener, TcpStream},
     };
+
+    use lkrequest::{RedirectPolicy, preset};
 
     use super::*;
     use crate::Error;
@@ -626,6 +462,27 @@ mod tests {
         }
     }
 
+    /// A session the way a caller builds one: a Chrome 157 fingerprint, the
+    /// given proxy, and redirects off.
+    fn session(proxy: Option<&str>) -> Session {
+        let client = lkrequest::Client::builder()
+            .preset(preset::chrome_157())
+            .build();
+        let mut session = client.session().redirect_policy(RedirectPolicy::None);
+        if let Some(proxy) = proxy {
+            session = session.proxy(proxy);
+        }
+        session.build()
+    }
+
+    /// A local port nothing listens on: one that was free a moment ago.
+    fn closed_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .map(|address| address.port())
+            .unwrap_or(9)
+    }
+
     /// The header names, in the order they are sent.
     fn names(headers: &Headers) -> Vec<&'static str> {
         headers.iter().map(|(name, _)| *name).collect()
@@ -640,53 +497,11 @@ mod tests {
     }
 
     #[test]
-    fn chrome_versions_map_to_presets() {
-        assert_eq!(chrome_major(UA_157), Some(157));
-        assert_eq!(chrome_major("Mozilla/5.0"), None);
-        for major in [131, 144, 158] {
-            assert!(chrome_preset(major).is_some(), "{major}");
-        }
-        for major in [143, 159] {
-            assert!(chrome_preset(major).is_none(), "{major}");
-        }
-    }
-
-    #[test]
-    fn a_browser_without_a_preset_is_refused() {
-        let ua_99 = UA_157.replace("Chrome/157", "Chrome/99");
-        let result = Browser::open(identity(&ua_99), None);
-        assert!(
-            matches!(&result, Err(Error::Cloudflare(message)) if message.contains("99")),
-            "{:?}",
-            result.err()
-        );
-    }
-
-    #[test]
     fn each_header_set_matches_the_reference_order() {
         let id = identity(UA_157);
         let site = "https://example.com";
         let page = "https://example.com/";
-        let cases: [(&str, Headers, &[&str]); 12] = [
-            (
-                "navigation",
-                id.navigation(),
-                &[
-                    "sec-ch-ua",
-                    "sec-ch-ua-mobile",
-                    "sec-ch-ua-platform",
-                    "upgrade-insecure-requests",
-                    "user-agent",
-                    "accept",
-                    "sec-fetch-site",
-                    "sec-fetch-mode",
-                    "sec-fetch-user",
-                    "sec-fetch-dest",
-                    "accept-encoding",
-                    "accept-language",
-                    "priority",
-                ],
-            ),
+        let cases: [(&str, Headers, &[&str]); 11] = [
             (
                 "get_5s_script",
                 id.challenge_script(page),
@@ -964,42 +779,45 @@ mod tests {
         assert_eq!(value(&big_array, "user-agent"), Some(UA_157));
     }
 
-    #[test]
-    fn scrubbing_removes_every_form_of_the_proxy_credentials() {
-        let proxy = "http://user:s%40cret@proxy.example.com:8080";
-        let message = format!(
-            "connect via {proxy} failed; tried user:s@cret, user:s%40cret, s@cret and s%40cret"
+    #[tokio::test]
+    async fn a_failed_request_names_itself_and_keeps_its_cause() {
+        let url = format!("http://127.0.0.1:{}/", closed_port());
+        let session = session(None);
+        let id = identity(UA_157);
+
+        let error = match Browser::new(&session, &id).get(&url, Vec::new()).await {
+            Ok(_) => panic!("a request to a closed port succeeded"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(&error, Error::CloudflareBrowserRequest(_)),
+            "{error:?}"
         );
-        let scrubbed = scrub(&message, Some(proxy));
-        for leaked in ["s@cret", "s%40cret", proxy] {
-            assert!(!scrubbed.contains(leaked), "{leaked} leaked: {scrubbed}");
-        }
-        assert!(scrubbed.contains(REDACTED), "{scrubbed}");
-        assert_eq!(scrub("plain failure", None), "plain failure");
+        assert!(
+            error.to_string().contains(&format!("GET {url}: ")),
+            "{error}"
+        );
+        let cause = error.source().and_then(|failure| failure.source());
+        assert!(
+            cause.is_some_and(|cause| cause.is::<lkrequest::error::Error>()),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]
-    async fn a_failed_request_never_shows_the_proxy_password() -> crate::Result<()> {
-        // A port that was free a moment ago, so nothing answers on it.
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .map(|address| address.port())
-            .unwrap_or(9);
+    async fn a_failed_request_never_shows_the_proxy_password() {
+        let port = closed_port();
         let proxy = format!("http://user:secret@127.0.0.1:{port}");
-        let browser = Browser::open(identity(UA_157), Some(&proxy))?;
+        let session = session(Some(&proxy));
+        let id = identity(UA_157);
 
-        let error = match browser
+        let error = match Browser::new(&session, &id)
             .get(&format!("http://127.0.0.1:{port}/"), Vec::new())
             .await
         {
             Ok(_) => panic!("a request through a closed proxy port succeeded"),
             Err(error) => error,
         };
-        assert!(
-            matches!(error, Error::CloudflareBrowserRequest(_)),
-            "{error:?}"
-        );
-
         let mut chain = format!("{error} {error:?}");
         let mut source = error.source();
         while let Some(cause) = source {
@@ -1007,7 +825,6 @@ mod tests {
             source = cause.source();
         }
         assert!(!chain.contains("secret"), "{chain}");
-        Ok(())
     }
 
     /// Starts a local server that answers each request with the head it
@@ -1077,14 +894,14 @@ mod tests {
     #[tokio::test]
     async fn headers_leave_in_the_listed_order() -> crate::Result<()> {
         let url = echo_server();
-        let browser = Browser::open(identity(UA_157), None)?;
+        let session = session(None);
+        let id = identity(UA_157);
+        let browser = Browser::new(&session, &id);
         // Puts a cookie in the jar, so the cookie slots are filled.
         browser.get(&url, Vec::new()).await?;
 
         let (site, page) = ("https://example.com", "https://example.com/");
-        let id = identity(UA_157);
-        let cases: [(&str, Headers, Option<&str>); 12] = [
-            ("navigation", id.navigation(), None),
+        let cases: [(&str, Headers, Option<&str>); 11] = [
             ("get_5s_script", id.challenge_script(page), None),
             (
                 "get_5s_first_flow / post_small_array_payload",

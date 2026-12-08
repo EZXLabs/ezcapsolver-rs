@@ -7,14 +7,16 @@ use std::collections::BTreeMap;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ezcapsolver::{
     AsyncEzCapSolverClient, ClientConfig, Error,
-    ext::{CloudflareChallenge, CloudflareOutcome},
+    ext::{
+        CloudflareOutcome,
+        lkrequest::{self, RedirectPolicy, Session},
+    },
 };
 use mockito::{Matcher, Mock, Server, ServerGuard};
 use serde_json::{Value, json};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const UA_157: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nimage";
 const TURNSTILE_PAGE: &str = "<html>turnstile</html>";
 const CHALLENGE_SCRIPT_PATH: &str = "/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1";
@@ -46,20 +48,34 @@ fn client(server: &ServerGuard) -> ezcapsolver::Result<AsyncEzCapSolverClient> {
     )
 }
 
-/// A challenge run against the local server's root page.
-fn challenge(server: &ServerGuard) -> CloudflareChallenge {
-    CloudflareChallenge::builder()
-        .target_url(format!("{}/", server.url()))
+/// A session the way a caller builds one, with redirects off.
+fn session() -> Session {
+    lkrequest::Client::builder()
+        .build()
+        .session()
+        .redirect_policy(RedirectPolicy::None)
         .build()
 }
 
-/// Step 1's answer: a browser with the given user agent.
-fn identity(user_agent: &str) -> Value {
+/// The local server's root page, where every challenge sits.
+fn website_url(server: &ServerGuard) -> String {
+    format!("{}/", server.url())
+}
+
+/// The user agent of Chrome `major`.
+fn user_agent(major: u16) -> String {
+    format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+    )
+}
+
+/// Step 1's answer: a Chrome `major` browser.
+fn identity(major: u16) -> Value {
     json!({
-        "user_agent": user_agent,
-        "sec_ch_ua": "\"Chromium\";v=\"157\"",
-        "sec_ch_ua_full_version": "\"157.0.0.0\"",
-        "sec_ch_ua_full_version_list": "\"Chromium\";v=\"157.0.0.0\"",
+        "user_agent": user_agent(major),
+        "sec_ch_ua": format!("\"Chromium\";v=\"{major}\""),
+        "sec_ch_ua_full_version": format!("\"{major}.0.0.0\""),
+        "sec_ch_ua_full_version_list": format!("\"Chromium\";v=\"{major}.0.0.0\""),
         "accept_language": "en-US,en;q=0.9",
         "sec_ch_ua_platform_version": "\"15.0.0\""
     })
@@ -104,15 +120,9 @@ async fn refuse(server: &mut ServerGuard, task: Matcher, code: &str, hits: usize
         .await
 }
 
-/// [`JSD_PAGE`] at `/` and the script it loads, expecting `runs` loads.
-async fn jsd_pages(server: &mut ServerGuard, runs: usize) -> Vec<Mock> {
+/// The script [`JSD_PAGE`] loads, expecting `runs` loads.
+async fn jsd_script(server: &mut ServerGuard, runs: usize) -> Vec<Mock> {
     vec![
-        server
-            .mock("GET", "/")
-            .with_body(JSD_PAGE)
-            .expect(runs)
-            .create_async()
-            .await,
         server
             .mock("GET", "/cdn-cgi/challenge-platform/scripts/jsd/main.js")
             .match_query(Matcher::UrlEncoded("ray".to_owned(), "ray9".to_owned()))
@@ -182,8 +192,9 @@ async fn five_second_site(server: &mut ServerGuard, run: FiveSecond) -> Vec<Mock
     });
 
     vec![
-        answer(server, step(1, json!({})), identity(UA_157), 1).await,
-        // Cloudflare serves its challenge with an error status.
+        answer(server, step(1, json!({})), identity(157), 1).await,
+        // The caller fetches the page; Cloudflare serves its challenge with an
+        // error status.
         server
             .mock("GET", "/")
             .with_status(403)
@@ -374,6 +385,23 @@ async fn assert_all(mocks: &[Mock]) {
     }
 }
 
+/// Fetches the 5-second page through a new session, the way a caller would,
+/// and runs the challenge workflow on it with that session.
+///
+/// The outer error is the page fetch failing; the inner result is the
+/// workflow's.
+async fn clear_five_second_page(
+    server: &ServerGuard,
+) -> Result<ezcapsolver::Result<CloudflareOutcome>, Box<dyn std::error::Error>> {
+    let session = session();
+    let url = website_url(server);
+    let page = session.get(&url).send().await?;
+    let html = String::from_utf8_lossy(page.bytes()).into_owned();
+    Ok(client(server)?
+        .solve_cloudflare_challenge_workflow(&session, &url, &html)
+        .await)
+}
+
 #[tokio::test]
 async fn a_five_second_page_is_cleared() -> TestResult {
     let mut server = Server::new_async().await;
@@ -387,9 +415,7 @@ async fn a_five_second_page_is_cleared() -> TestResult {
     )
     .await;
 
-    let outcome = client(&server)?
-        .solve_cloudflare_challenge_workflow(&challenge(&server))
-        .await?;
+    let outcome = clear_five_second_page(&server).await??;
     let CloudflareOutcome::Passed(clearance) = outcome else {
         panic!("want a pass, got {outcome:?}");
     };
@@ -401,7 +427,7 @@ async fn a_five_second_page_is_cleared() -> TestResult {
         ])
     );
     assert_eq!(clearance.body, "<html>welcome</html>");
-    assert_eq!(clearance.browser.user_agent, UA_157);
+    assert_eq!(clearance.browser.user_agent, user_agent(157));
     assert_all(&mocks).await;
     Ok(())
 }
@@ -419,9 +445,7 @@ async fn a_long_big_array_reply_runs_the_click_step() -> TestResult {
     )
     .await;
 
-    let outcome = client(&server)?
-        .solve_cloudflare_challenge_workflow(&challenge(&server))
-        .await?;
+    let outcome = clear_five_second_page(&server).await??;
     assert!(
         matches!(outcome, CloudflareOutcome::Passed(_)),
         "{outcome:?}"
@@ -443,9 +467,7 @@ async fn a_rejected_submission_is_reported() -> TestResult {
     )
     .await;
 
-    let result = client(&server)?
-        .solve_cloudflare_challenge_workflow(&challenge(&server))
-        .await;
+    let result = clear_five_second_page(&server).await?;
     assert!(
         matches!(&result, Err(Error::Cloudflare(message)) if message.contains("not cleared")),
         "{result:?}"
@@ -458,9 +480,9 @@ async fn a_rejected_submission_is_reported() -> TestResult {
 async fn a_jsd_page_is_cleared() -> TestResult {
     let mut server = Server::new_async().await;
     let url = server.url();
-    let mut mocks = jsd_pages(&mut server, 1).await;
+    let mut mocks = jsd_script(&mut server, 1).await;
     mocks.extend([
-        answer(&mut server, step(1, json!({})), identity(UA_157), 1).await,
+        answer(&mut server, step(1, json!({})), identity(157), 1).await,
         // The whole task, so a field the step does not take fails the match.
         answer(
             &mut server,
@@ -492,8 +514,9 @@ async fn a_jsd_page_is_cleared() -> TestResult {
             .await,
     ]);
 
+    let session = session();
     let outcome = client(&server)?
-        .solve_cloudflare_challenge_workflow(&challenge(&server))
+        .solve_cloudflare_challenge_workflow(&session, &website_url(&server), JSD_PAGE)
         .await?;
     let CloudflareOutcome::Passed(clearance) = outcome else {
         panic!("want a pass, got {outcome:?}");
@@ -503,23 +526,22 @@ async fn a_jsd_page_is_cleared() -> TestResult {
         BTreeMap::from([("cf_clearance".to_owned(), "clear-jsd".to_owned())])
     );
     assert_eq!(clearance.body, "");
+    // The session keeps the cookies too.
+    assert_eq!(
+        session.get_cookies(&website_url(&server)),
+        vec![("cf_clearance".to_owned(), "clear-jsd".to_owned())]
+    );
     assert_all(&mocks).await;
     Ok(())
 }
 
 #[tokio::test]
-async fn a_page_without_a_challenge_costs_only_the_identity_step() -> TestResult {
+async fn a_page_without_a_challenge_costs_nothing() -> TestResult {
     let mut server = Server::new_async().await;
     let mocks = vec![
-        answer(&mut server, step(1, json!({})), identity(UA_157), 1).await,
-        server
-            .mock("GET", "/")
-            .with_body("<html>ok</html>")
-            .create_async()
-            .await,
         answer(
             &mut server,
-            Matcher::Regex(r#""step":(?:[2-9]|1[01])\b"#.to_owned()),
+            Matcher::Regex(r#""step":\d+"#.to_owned()),
             json!({}),
             0,
         )
@@ -527,7 +549,7 @@ async fn a_page_without_a_challenge_costs_only_the_identity_step() -> TestResult
     ];
 
     let outcome = client(&server)?
-        .solve_cloudflare_challenge_workflow(&challenge(&server))
+        .solve_cloudflare_challenge_workflow(&session(), &website_url(&server), "<html>ok</html>")
         .await?;
     assert_eq!(outcome, CloudflareOutcome::NotTriggered);
     assert_all(&mocks).await;
@@ -535,23 +557,112 @@ async fn a_page_without_a_challenge_costs_only_the_identity_step() -> TestResult
 }
 
 #[tokio::test]
-async fn an_unsupported_chrome_version_stops_before_the_site_and_is_not_kept() -> TestResult {
+async fn the_workflows_present_the_browser_of_one_step_1() -> TestResult {
     let mut server = Server::new_async().await;
-    let ua_99 = UA_157.replace("Chrome/157", "Chrome/99");
+    let url = server.url();
+    let mut mocks = jsd_script(&mut server, 2).await;
+    mocks.extend([
+        answer(&mut server, step(1, json!({})), identity(157), 1).await,
+        answer(&mut server, step(11, json!({})), jsd_submission(&url), 2).await,
+        server
+            .mock("POST", JSD_SUBMIT_PATH)
+            .expect(2)
+            .create_async()
+            .await,
+    ]);
+
+    let client = client(&server)?;
+    let session = session();
+    let browser = client.cloudflare_browser().await?;
+    // A clone shares what the original asked for.
+    for client in [client.clone(), client] {
+        let outcome = client
+            .solve_cloudflare_challenge_workflow(&session, &website_url(&server), JSD_PAGE)
+            .await?;
+        let CloudflareOutcome::Passed(clearance) = outcome else {
+            panic!("want a pass, got {outcome:?}");
+        };
+        assert_eq!(clearance.browser, browser);
+    }
+    assert_all(&mocks).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_retired_browser_is_dropped_and_the_error_returned() -> TestResult {
+    let mut server = Server::new_async().await;
+    let url = server.url();
+    let mut mocks = jsd_script(&mut server, 2).await;
+    mocks.extend([
+        answer(&mut server, step(1, json!({})), identity(157), 1).await,
+        answer(&mut server, step(1, json!({})), identity(158), 1).await,
+        refuse(
+            &mut server,
+            step(11, json!({"sec_ch_ua_full_version": "\"157.0.0.0\""})),
+            UA_NOT_SUPPORTED,
+            1,
+        )
+        .await,
+        answer(
+            &mut server,
+            step(11, json!({"sec_ch_ua_full_version": "\"158.0.0.0\""})),
+            jsd_submission(&url),
+            1,
+        )
+        .await,
+        server.mock("POST", JSD_SUBMIT_PATH).create_async().await,
+    ]);
+
+    let client = client(&server)?;
+    let session = session();
+    let result = client
+        .solve_cloudflare_challenge_workflow(&session, &website_url(&server), JSD_PAGE)
+        .await;
+    assert!(
+        matches!(&result, Err(Error::EzError(error)) if error.error_code.as_deref() == Some(UA_NOT_SUPPORTED)),
+        "{result:?}"
+    );
+    // The page and the session are the caller's, so the run is not retried,
+    // but the next browser comes from a new step 1, and a run with it passes.
+    assert_eq!(
+        client.cloudflare_browser().await?.user_agent,
+        user_agent(158)
+    );
+    let outcome = client
+        .solve_cloudflare_challenge_workflow(&session, &website_url(&server), JSD_PAGE)
+        .await?;
+    let CloudflareOutcome::Passed(clearance) = outcome else {
+        panic!("want a pass, got {outcome:?}");
+    };
+    assert_eq!(clearance.browser.user_agent, user_agent(158));
+    assert_all(&mocks).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unusable_address_fails_before_any_task() -> TestResult {
+    let mut server = Server::new_async().await;
     let mocks = vec![
-        answer(&mut server, step(1, json!({})), identity(&ua_99), 2).await,
-        server.mock("GET", "/").expect(0).create_async().await,
+        answer(
+            &mut server,
+            Matcher::Regex(r#""step":\d+"#.to_owned()),
+            json!({}),
+            0,
+        )
+        .await,
     ];
 
-    // Each run asks step 1 again: keeping the browser would fail every run
-    // before any step could report it retired.
     let client = client(&server)?;
-    for _ in 0..2 {
-        let result = client
-            .solve_cloudflare_challenge_workflow(&challenge(&server))
-            .await;
+    let session = session();
+    let challenge = client
+        .solve_cloudflare_challenge_workflow(&session, "example.com/login", JSD_PAGE)
+        .await;
+    let turnstile = client
+        .solve_cloudflare_turnstile_workflow(&session, "ftp://example.com/", "0x4AAA", "", "")
+        .await;
+    for result in [challenge.map(|_| ()), turnstile.map(|_| ())] {
         assert!(
-            matches!(&result, Err(Error::Cloudflare(message)) if message.contains("99")),
+            matches!(&result, Err(Error::Cloudflare(message)) if message.contains("website_url")),
             "{result:?}"
         );
     }
@@ -560,93 +671,22 @@ async fn an_unsupported_chrome_version_stops_before_the_site_and_is_not_kept() -
 }
 
 #[tokio::test]
-async fn later_runs_reuse_the_browser_of_the_first() -> TestResult {
-    let mut server = Server::new_async().await;
-    let mocks = vec![
-        answer(&mut server, step(1, json!({})), identity(UA_157), 1).await,
-        server
-            .mock("GET", "/")
-            .with_body("<html>ok</html>")
-            .expect(2)
-            .create_async()
-            .await,
-    ];
-
-    let client = client(&server)?;
-    // A clone shares what the original asked for.
-    for client in [client.clone(), client] {
-        let outcome = client
-            .solve_cloudflare_challenge_workflow(&challenge(&server))
-            .await?;
-        assert_eq!(outcome, CloudflareOutcome::NotTriggered);
-    }
-    assert_all(&mocks).await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_retired_browser_is_replaced_and_the_run_retried_once() -> TestResult {
-    let mut server = Server::new_async().await;
-    let url = server.url();
-    let ua_158 = UA_157.replace("Chrome/157", "Chrome/158");
-    // Mocks answer in the order they were made, each until it has its hits.
-    let mut mocks = jsd_pages(&mut server, 2).await;
-    mocks.extend([
-        answer(&mut server, step(1, json!({})), identity(UA_157), 1).await,
-        answer(&mut server, step(1, json!({})), identity(&ua_158), 1).await,
-        refuse(&mut server, step(11, json!({})), UA_NOT_SUPPORTED, 1).await,
-        answer(&mut server, step(11, json!({})), jsd_submission(&url), 1).await,
-        server.mock("POST", JSD_SUBMIT_PATH).create_async().await,
-    ]);
-
-    let outcome = client(&server)?
-        .solve_cloudflare_challenge_workflow(&challenge(&server))
-        .await?;
-    let CloudflareOutcome::Passed(clearance) = outcome else {
-        panic!("want a pass, got {outcome:?}");
-    };
-    assert_eq!(clearance.browser.user_agent, ua_158);
-    assert_all(&mocks).await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_browser_refused_again_after_the_retry_fails_the_run() -> TestResult {
-    let mut server = Server::new_async().await;
-    let ua_158 = UA_157.replace("Chrome/157", "Chrome/158");
-    // A third step 1 would land on the second mock and break its one hit.
-    let mut mocks = jsd_pages(&mut server, 2).await;
-    mocks.extend([
-        answer(&mut server, step(1, json!({})), identity(UA_157), 1).await,
-        answer(&mut server, step(1, json!({})), identity(&ua_158), 1).await,
-        refuse(&mut server, step(11, json!({})), UA_NOT_SUPPORTED, 2).await,
-        server
-            .mock("POST", JSD_SUBMIT_PATH)
-            .expect(0)
-            .create_async()
-            .await,
-    ]);
-
-    let result = client(&server)?
-        .solve_cloudflare_challenge_workflow(&challenge(&server))
-        .await;
-    assert!(
-        matches!(&result, Err(Error::EzError(error)) if error.error_code.as_deref() == Some(UA_NOT_SUPPORTED)),
-        "{result:?}"
-    );
-    assert_all(&mocks).await;
-    Ok(())
-}
-
-#[test]
-fn the_challenge_workflow_future_is_send() -> ezcapsolver::Result<()> {
+async fn the_workflow_futures_are_send() -> ezcapsolver::Result<()> {
     let client =
         AsyncEzCapSolverClient::with_config(ClientConfig::default().with_client_key("client-key"))?;
-    let challenge = CloudflareChallenge::builder()
-        .target_url("https://example.com/")
-        .build();
-    drop(assert_send(
-        client.solve_cloudflare_challenge_workflow(&challenge),
-    ));
+    let session = session();
+    drop(assert_send(client.cloudflare_browser()));
+    drop(assert_send(client.solve_cloudflare_challenge_workflow(
+        &session,
+        "https://example.com/",
+        JSD_PAGE,
+    )));
+    drop(assert_send(client.solve_cloudflare_turnstile_workflow(
+        &session,
+        "https://example.com/login",
+        "0x4AAA",
+        "",
+        "",
+    )));
     Ok(())
 }
