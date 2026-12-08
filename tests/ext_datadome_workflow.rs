@@ -1,6 +1,6 @@
 //! The DataDome challenge workflow end to end, against one local server standing in
 //! for the protected site, DataDome, and the EzCaptchaSolver API.
-#![cfg(feature = "datadome")]
+#![cfg(feature = "dd")]
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ezcapsolver::{

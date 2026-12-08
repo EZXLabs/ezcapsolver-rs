@@ -11,7 +11,7 @@
 //!
 //! | Feature | Workflow |
 //! | --- | --- |
-//! | `datadome` | [`AsyncEzCapSolverClient::solve_data_dome_workflow`] |
+//! | `dd` | [`AsyncEzCapSolverClient::solve_data_dome_workflow`] |
 //! | `cf` | [`AsyncEzCapSolverClient::solve_cloudflare_challenge_workflow`], [`AsyncEzCapSolverClient::solve_cloudflare_turnstile_workflow`] |
 //!
 //! Extensions are new, and their API may still change.
@@ -22,7 +22,7 @@
 
 #[cfg(feature = "cf")]
 mod cloudflare;
-#[cfg(feature = "datadome")]
+#[cfg(feature = "dd")]
 mod datadome;
 
 #[cfg(feature = "cf")]
@@ -31,6 +31,6 @@ pub use cloudflare::{
     CloudflareBrowser, CloudflareChallenge, CloudflareChallengeBuilder, CloudflareClearance,
     CloudflareOutcome, CloudflareTurnstile, CloudflareTurnstileBuilder, CloudflareTurnstileToken,
 };
-#[cfg(feature = "datadome")]
-#[cfg_attr(docsrs, doc(cfg(feature = "datadome")))]
+#[cfg(feature = "dd")]
+#[cfg_attr(docsrs, doc(cfg(feature = "dd")))]
 pub use datadome::{DataDomeChallenge, DataDomeChallengeBuilder, DataDomeCookie, DataDomeOutcome};

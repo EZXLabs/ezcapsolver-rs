@@ -231,7 +231,7 @@ pub enum Error {
     /// DataDome banned the visitor outright, which no challenge clears.
     ///
     /// The ban follows the IP, so retry through a different proxy.
-    #[cfg(feature = "datadome")]
+    #[cfg(feature = "dd")]
     #[error("blocked by DataDome: {0}; retry through a different proxy")]
     DataDomeBlocked(String),
 
@@ -239,7 +239,7 @@ pub enum Error {
     ///
     /// The message names the stage that failed: an unusable input, a challenge
     /// without a script, or a submission DataDome did not accept.
-    #[cfg(feature = "datadome")]
+    #[cfg(feature = "dd")]
     #[error("DataDome challenge failed: {0}")]
     DataDome(String),
 
@@ -247,7 +247,7 @@ pub enum Error {
     ///
     /// These requests go to the protected site and to DataDome, not to the
     /// EzCaptchaSolver API.
-    #[cfg(feature = "datadome")]
+    #[cfg(feature = "dd")]
     #[error("browser request failed: {0}")]
     BrowserRequest(#[source] Box<dyn std::error::Error + Send + Sync>),
 

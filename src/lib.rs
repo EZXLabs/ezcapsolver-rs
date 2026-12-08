@@ -16,8 +16,8 @@ mod async_client;
 mod blocking_client;
 mod config;
 mod error;
-#[cfg(any(feature = "datadome", feature = "cf"))]
-#[cfg_attr(docsrs, doc(cfg(any(feature = "datadome", feature = "cf"))))]
+#[cfg(any(feature = "dd", feature = "cf"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "dd", feature = "cf"))))]
 pub mod ext;
 #[cfg(any(feature = "async", feature = "blocking"))]
 mod request;
