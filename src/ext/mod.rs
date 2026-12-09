@@ -11,7 +11,7 @@
 //!
 //! | Feature | Workflow |
 //! | --- | --- |
-//! | `dd` | [`AsyncEzCapSolverClient::solve_data_dome_workflow`] |
+//! | `dd` | [`AsyncEzCapSolverClient::solve_data_dome_challenge`] |
 //! | `cf` | [`AsyncEzCapSolverClient::solve_cloudflare_challenge`], [`AsyncEzCapSolverClient::solve_cloudflare_turnstile_challenge`] |
 //!
 //! The Cloudflare workflows send through an lkrequest session you build.
@@ -20,7 +20,7 @@
 //!
 //! Extensions are new, and their API may still change.
 //!
-//! [`AsyncEzCapSolverClient::solve_data_dome_workflow`]: crate::AsyncEzCapSolverClient::solve_data_dome_workflow
+//! [`AsyncEzCapSolverClient::solve_data_dome_challenge`]: crate::AsyncEzCapSolverClient::solve_data_dome_challenge
 //! [`AsyncEzCapSolverClient::solve_cloudflare_challenge`]: crate::AsyncEzCapSolverClient::solve_cloudflare_challenge
 //! [`AsyncEzCapSolverClient::solve_cloudflare_turnstile_challenge`]: crate::AsyncEzCapSolverClient::solve_cloudflare_turnstile_challenge
 

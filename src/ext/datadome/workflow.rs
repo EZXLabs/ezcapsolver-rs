@@ -54,7 +54,7 @@ impl AsyncEzCapSolverClient {
     ///   DataDome fails.
     /// - Any error of the API calls, as from
     ///   [`Self::sync_solve_data_dome_task_proxyless`].
-    pub async fn solve_data_dome_workflow(
+    pub async fn solve_data_dome_challenge(
         &self,
         challenge: &DataDomeChallenge,
     ) -> Result<DataDomeOutcome> {

@@ -6,7 +6,7 @@
 //! Needs the `dd` feature:
 //!
 //! ```text
-//! cargo run --example datadome_workflow --features dd
+//! cargo run --example datadome_challenge --features dd
 //! ```
 //!
 //! The call fetches the page, locates and loads the challenge, reads its script,
@@ -35,7 +35,7 @@ async fn main() -> anyhow::Result<()> {
         .maybe_proxy(std::env::var("EZCAPTCHA_PROXY").ok())
         .build();
 
-    match client.solve_data_dome_workflow(&challenge).await? {
+    match client.solve_data_dome_challenge(&challenge).await? {
         DataDomeOutcome::Passed(cookie) => {
             println!("Cookie:   {}={}", cookie.name, cookie.value);
             println!("Domain:   {}", cookie.domain);

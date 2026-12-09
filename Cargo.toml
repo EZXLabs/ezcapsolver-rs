@@ -63,7 +63,7 @@ dd = ["async", "dep:lkrequest", "dep:base64", "dep:md-5", "dep:regex", "dep:url"
 cf = ["async", "tokio/sync", "dep:lkrequest", "dep:base64", "dep:regex", "dep:url", "dep:json5", "dep:indexmap"]
 
 [[example]]
-name = "datadome_workflow"
+name = "datadome_challenge"
 required-features = ["dd"]
 
 [[example]]

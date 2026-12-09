@@ -145,7 +145,7 @@ async fn a_slider_run_sends_an_uncached_script_in_full() -> TestResult {
         .await;
 
     let client = client(&server)?;
-    let outcome = assert_send(client.solve_data_dome_workflow(&challenge(&server))).await?;
+    let outcome = assert_send(client.solve_data_dome_challenge(&challenge(&server))).await?;
 
     assert_eq!(outcome, DataDomeOutcome::Passed(expected_cookie()));
     for mock in [target, step_one, frame, step_two, step_three, submission] {
@@ -205,7 +205,7 @@ async fn an_interstitial_run_sends_only_the_hash_of_a_cached_script() -> TestRes
         .await;
 
     let outcome = client(&server)?
-        .solve_data_dome_workflow(&challenge(&server))
+        .solve_data_dome_challenge(&challenge(&server))
         .await?;
 
     assert_eq!(outcome, DataDomeOutcome::Passed(expected_cookie()));
@@ -231,7 +231,7 @@ async fn a_page_datadome_lets_through_costs_no_task() -> TestResult {
         .await;
 
     let outcome = client(&server)?
-        .solve_data_dome_workflow(&challenge(&server))
+        .solve_data_dome_challenge(&challenge(&server))
         .await?;
 
     assert_eq!(outcome, DataDomeOutcome::NotTriggered);
@@ -256,7 +256,7 @@ async fn a_block_page_is_reported_as_a_ban() -> TestResult {
         .await;
 
     let result = client(&server)?
-        .solve_data_dome_workflow(&challenge(&server))
+        .solve_data_dome_challenge(&challenge(&server))
         .await;
 
     assert!(
