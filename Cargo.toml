@@ -67,11 +67,11 @@ name = "datadome_workflow"
 required-features = ["dd"]
 
 [[example]]
-name = "cloudflare_challenge_workflow"
+name = "cloudflare_challenge"
 required-features = ["cf"]
 
 [[example]]
-name = "cloudflare_turnstile_workflow"
+name = "cloudflare_turnstile_challenge"
 required-features = ["cf"]
 
 

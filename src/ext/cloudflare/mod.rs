@@ -1,4 +1,4 @@
-//! The Cloudflare challenge and Turnstile workflows.
+//! The Cloudflare challenge and Turnstile challenge workflows.
 //!
 //! The workflow submodule drives both flows through the caller's session. The
 //! others hold everything that only reads or builds text — addresses, the
@@ -19,7 +19,7 @@ pub(crate) use versions::CloudflareVersions;
 /// How a challenge run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloudflareOutcome {
-    /// The page carries no 5-second or JSD challenge, so no step ran.
+    /// The page carries no challenge, so no step ran.
     NotTriggered,
     /// The challenge was cleared.
     Passed(CloudflareClearance),
@@ -32,7 +32,7 @@ pub struct CloudflareClearance {
     /// session keeps them too. When a name appears more than once, the first
     /// one is kept.
     pub cookies: BTreeMap<String, String>,
-    /// Body of the response to the final submission of a 5-second challenge.
+    /// Body of the response to the final submission of a challenge page.
     ///
     /// Empty for a JSD challenge, and when that submission answered with a
     /// redirect.

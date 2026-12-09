@@ -17,7 +17,7 @@ use crate::{Error, Result};
 const BROWSER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// `Accept-Encoding` Chrome sends.
 const ACCEPT_ENCODING: &str = "gzip, deflate, br, zstd";
-/// `Accept` of the final 5-second submission, a document navigation.
+/// `Accept` of the final challenge submission, a document navigation.
 const DOCUMENT_ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
 /// `Accept` of loading a Turnstile frame.
 const FRAME_ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
@@ -26,7 +26,7 @@ const IMAGE_ACCEPT: &str =
     "image/jxl,image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8";
 /// Content type of every challenge payload post.
 const FLOW_CONTENT_TYPE: &str = "text/plain;charset=UTF-8";
-/// Content type of the final 5-second submission.
+/// Content type of the final challenge submission.
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 /// `Sec-CH-UA-Platform`, fixed by the reference flow.
 const PLATFORM: &str = "\"Windows\"";
@@ -202,7 +202,7 @@ impl CloudflareBrowser {
         ]
     }
 
-    /// Posting a payload to the 5-second `first_flow_url`
+    /// Posting a payload to the challenge `first_flow_url`
     /// (`get_5s_first_flow`, `post_small_array_payload`).
     pub(super) fn challenge_flow(
         &self,
@@ -361,7 +361,7 @@ impl CloudflareBrowser {
         ]
     }
 
-    /// The final 5-second submission, a form posted back to the page
+    /// The final challenge submission, a form posted back to the page
     /// (`send_hash`).
     pub(super) fn challenge_submit(&self, body: &str, origin: &str, referer: &str) -> Headers {
         vec![

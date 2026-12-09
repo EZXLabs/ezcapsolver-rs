@@ -56,7 +56,7 @@ impl SiteAddress {
         self.url.origin().ascii_serialization()
     }
 
-    /// The referer of the final 5-second submission: the page address without
+    /// The referer of the final challenge submission: the page address without
     /// its fragment, with the challenge token appended as a query parameter.
     ///
     /// Like the reference flow, it joins with `&` whenever the address already

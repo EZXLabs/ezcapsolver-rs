@@ -586,7 +586,7 @@ fn cloudflare_task_serializes_every_step_wire_shape() -> Result<(), serde_json::
         json!({"step": 10})
     );
 
-    // Step 2: 5s first script.
+    // Step 2: challenge first script.
     let step2 = CloudflareTask::builder()
         .step(CloudflareStep::FIRST_SCRIPT)
         .sec_ch_ua_full_version("\"157.0.0.0\"")
@@ -611,7 +611,7 @@ fn cloudflare_task_serializes_every_step_wire_shape() -> Result<(), serde_json::
         })
     );
 
-    // Step 3: 5s first flow.
+    // Step 3: challenge first flow.
     let step3 = CloudflareTask::builder()
         .step(CloudflareStep::FIRST_FLOW)
         .first_flow_5s("flow-resp")
@@ -638,7 +638,7 @@ fn cloudflare_task_serializes_every_step_wire_shape() -> Result<(), serde_json::
         })
     );
 
-    // Step 4 (5s challenge mode) omits action/cdata.
+    // Step 4 (challenge page mode) omits action/cdata.
     let step4_challenge = CloudflareTask::builder()
         .step(CloudflareStep::TURNSTILE_SCRIPT)
         .turnstile_page("aHRtbA==")
@@ -776,7 +776,7 @@ fn cloudflare_task_serializes_every_step_wire_shape() -> Result<(), serde_json::
         })
     );
 
-    // Step 8 (standalone Turnstile mode) omits both 5s payloads.
+    // Step 8 (Turnstile challenge mode) omits both challenge payloads.
     let step8_turnstile = CloudflareTask::builder()
         .step(CloudflareStep::SMALL_FLOW)
         .small_flow("big-resp")

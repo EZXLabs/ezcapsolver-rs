@@ -21,8 +21,8 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\nimage";
 const TURNSTILE_PAGE: &str = "<html>turnstile</html>";
 const CHALLENGE_SCRIPT_PATH: &str = "/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1";
 
-/// A 5-second challenge page, cut down to what the flow reads.
-const FIVE_SECOND_PAGE: &str = r#"<html><head><title>Just a moment...</title></head><body><script>(function(){window._cf_chl_opt = {cvId: '3',cZone: 'example.com',cType: 'managed',cRay: 'ray123',cH: 'ch-value',cUPMDTk: "\/?__cf_chl_tk=tk123",cFPWv: 'b',cITimeS: '1733650000',cTplC: 0,fa: "\/?__cf_chl_f_tk=fa123",md: 'md-value',mdrd: 'mdrd-value'};var cpo = document.createElement('script');cpo.src = '/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=ray123';history.replaceState(null, null, "\/?__cf_chl_rt_tk=rt123" + window._cf_chl_opt.cOgUHash);document.getElementsByTagName('head')[0].appendChild(cpo);}());</script></body></html>"#;
+/// A challenge page, cut down to what the flow reads.
+const CHALLENGE_PAGE: &str = r#"<html><head><title>Just a moment...</title></head><body><script>(function(){window._cf_chl_opt = {cvId: '3',cZone: 'example.com',cType: 'managed',cRay: 'ray123',cH: 'ch-value',cUPMDTk: "\/?__cf_chl_tk=tk123",cFPWv: 'b',cITimeS: '1733650000',cTplC: 0,fa: "\/?__cf_chl_f_tk=fa123",md: 'md-value',mdrd: 'mdrd-value'};var cpo = document.createElement('script');cpo.src = '/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=ray123';history.replaceState(null, null, "\/?__cf_chl_rt_tk=rt123" + window._cf_chl_opt.cOgUHash);document.getElementsByTagName('head')[0].appendChild(cpo);}());</script></body></html>"#;
 
 /// A JSD challenge page, cut down to what the flow reads.
 const JSD_PAGE: &str = "<html><script>window.__CF$cv$params={r:'ray9',t:'MTcz'};</script></html>";
@@ -31,7 +31,7 @@ const JSD_SUBMIT_PATH: &str = "/cdn-cgi/challenge-platform/h/b/jsd/r/ray9";
 /// Error code of a step refusing a browser the service retired.
 const UA_NOT_SUPPORTED: &str = "Cloudflare_UA_NOT_SUPPORTED";
 
-/// The options object of [`FIVE_SECOND_PAGE`] as compact JSON, in source order.
+/// The options object of [`CHALLENGE_PAGE`] as compact JSON, in source order.
 const OPTIONS_JSON: &str = r#"{"cvId":"3","cZone":"example.com","cType":"managed","cRay":"ray123","cH":"ch-value","cUPMDTk":"/?__cf_chl_tk=tk123","cFPWv":"b","cITimeS":"1733650000","cTplC":0,"fa":"/?__cf_chl_f_tk=fa123","md":"md-value","mdrd":"mdrd-value"}"#;
 
 /// Requires a future to be `Send`, so callers can spawn it.
@@ -154,7 +154,7 @@ fn jsd_submission(url: &str) -> Value {
     })
 }
 
-/// The `main_body` steps 2, 3, 4 and 9 must receive for [`FIVE_SECOND_PAGE`].
+/// The `main_body` steps 2, 3, 4 and 9 must receive for [`CHALLENGE_PAGE`].
 fn main_body(url: &str) -> Value {
     json!({
         "payload": STANDARD.encode(OPTIONS_JSON),
@@ -165,8 +165,9 @@ fn main_body(url: &str) -> Value {
     })
 }
 
-/// How the big-array post and the final submission of a 5-second run answer.
-struct FiveSecond {
+/// How the big-array post and the final submission of a challenge-page run
+/// answer.
+struct ChallengeRun {
     /// Reply to posting the step-6 payload.
     big_array_reply: String,
     /// Status of the final submission.
@@ -175,8 +176,8 @@ struct FiveSecond {
     verdict_body: &'static str,
 }
 
-/// Every page, Cloudflare endpoint and API step one 5-second run touches.
-async fn five_second_site(server: &mut ServerGuard, run: FiveSecond) -> Vec<Mock> {
+/// Every page, Cloudflare endpoint and API step one challenge-page run touches.
+async fn challenge_site(server: &mut ServerGuard, run: ChallengeRun) -> Vec<Mock> {
     let url = server.url();
     let clicks = usize::from(run.big_array_reply.chars().count() >= 12_000);
     let small_flow = if clicks == 1 {
@@ -199,7 +200,7 @@ async fn five_second_site(server: &mut ServerGuard, run: FiveSecond) -> Vec<Mock
             .mock("GET", "/")
             .with_status(403)
             .with_header("set-cookie", "__cf_bm=bm1; Path=/")
-            .with_body(FIVE_SECOND_PAGE)
+            .with_body(CHALLENGE_PAGE)
             .create_async()
             .await,
         server
@@ -385,12 +386,12 @@ async fn assert_all(mocks: &[Mock]) {
     }
 }
 
-/// Fetches the 5-second page through a new session, the way a caller would,
+/// Fetches the challenge page through a new session, the way a caller would,
 /// and runs the challenge workflow on it with that session.
 ///
 /// The outer error is the page fetch failing; the inner result is the
 /// workflow's.
-async fn clear_five_second_page(
+async fn clear_challenge_page(
     server: &ServerGuard,
 ) -> Result<ezcapsolver::Result<CloudflareOutcome>, Box<dyn std::error::Error>> {
     let session = session();
@@ -398,16 +399,16 @@ async fn clear_five_second_page(
     let page = session.get(&url).send().await?;
     let html = String::from_utf8_lossy(page.bytes()).into_owned();
     Ok(client(server)?
-        .solve_cloudflare_challenge_workflow(&session, &url, &html)
+        .solve_cloudflare_challenge(&session, &url, &html)
         .await)
 }
 
 #[tokio::test]
-async fn a_five_second_page_is_cleared() -> TestResult {
+async fn a_challenge_page_is_cleared() -> TestResult {
     let mut server = Server::new_async().await;
-    let mocks = five_second_site(
+    let mocks = challenge_site(
         &mut server,
-        FiveSecond {
+        ChallengeRun {
             big_array_reply: "big-array-reply".to_owned(),
             verdict_status: 200,
             verdict_body: "<html>welcome</html>",
@@ -415,7 +416,7 @@ async fn a_five_second_page_is_cleared() -> TestResult {
     )
     .await;
 
-    let outcome = clear_five_second_page(&server).await??;
+    let outcome = clear_challenge_page(&server).await??;
     let CloudflareOutcome::Passed(clearance) = outcome else {
         panic!("want a pass, got {outcome:?}");
     };
@@ -435,9 +436,9 @@ async fn a_five_second_page_is_cleared() -> TestResult {
 #[tokio::test]
 async fn a_long_big_array_reply_runs_the_click_step() -> TestResult {
     let mut server = Server::new_async().await;
-    let mocks = five_second_site(
+    let mocks = challenge_site(
         &mut server,
-        FiveSecond {
+        ChallengeRun {
             big_array_reply: "x".repeat(12_000),
             verdict_status: 200,
             verdict_body: "<html>welcome</html>",
@@ -445,7 +446,7 @@ async fn a_long_big_array_reply_runs_the_click_step() -> TestResult {
     )
     .await;
 
-    let outcome = clear_five_second_page(&server).await??;
+    let outcome = clear_challenge_page(&server).await??;
     assert!(
         matches!(outcome, CloudflareOutcome::Passed(_)),
         "{outcome:?}"
@@ -457,9 +458,9 @@ async fn a_long_big_array_reply_runs_the_click_step() -> TestResult {
 #[tokio::test]
 async fn a_rejected_submission_is_reported() -> TestResult {
     let mut server = Server::new_async().await;
-    let mocks = five_second_site(
+    let mocks = challenge_site(
         &mut server,
-        FiveSecond {
+        ChallengeRun {
             big_array_reply: "big-array-reply".to_owned(),
             verdict_status: 403,
             verdict_body: "<html><title>Just a moment...</title></html>",
@@ -467,7 +468,7 @@ async fn a_rejected_submission_is_reported() -> TestResult {
     )
     .await;
 
-    let result = clear_five_second_page(&server).await?;
+    let result = clear_challenge_page(&server).await?;
     assert!(
         matches!(&result, Err(Error::Cloudflare(message)) if message.contains("not cleared")),
         "{result:?}"
@@ -516,7 +517,7 @@ async fn a_jsd_page_is_cleared() -> TestResult {
 
     let session = session();
     let outcome = client(&server)?
-        .solve_cloudflare_challenge_workflow(&session, &website_url(&server), JSD_PAGE)
+        .solve_cloudflare_challenge(&session, &website_url(&server), JSD_PAGE)
         .await?;
     let CloudflareOutcome::Passed(clearance) = outcome else {
         panic!("want a pass, got {outcome:?}");
@@ -549,7 +550,7 @@ async fn a_page_without_a_challenge_costs_nothing() -> TestResult {
     ];
 
     let outcome = client(&server)?
-        .solve_cloudflare_challenge_workflow(&session(), &website_url(&server), "<html>ok</html>")
+        .solve_cloudflare_challenge(&session(), &website_url(&server), "<html>ok</html>")
         .await?;
     assert_eq!(outcome, CloudflareOutcome::NotTriggered);
     assert_all(&mocks).await;
@@ -577,7 +578,7 @@ async fn the_workflows_present_the_browser_of_one_step_1() -> TestResult {
     // A clone shares what the original asked for.
     for client in [client.clone(), client] {
         let outcome = client
-            .solve_cloudflare_challenge_workflow(&session, &website_url(&server), JSD_PAGE)
+            .solve_cloudflare_challenge(&session, &website_url(&server), JSD_PAGE)
             .await?;
         let CloudflareOutcome::Passed(clearance) = outcome else {
             panic!("want a pass, got {outcome:?}");
@@ -616,7 +617,7 @@ async fn a_retired_browser_is_dropped_and_the_error_returned() -> TestResult {
     let client = client(&server)?;
     let session = session();
     let result = client
-        .solve_cloudflare_challenge_workflow(&session, &website_url(&server), JSD_PAGE)
+        .solve_cloudflare_challenge(&session, &website_url(&server), JSD_PAGE)
         .await;
     assert!(
         matches!(&result, Err(Error::EzError(error)) if error.error_code.as_deref() == Some(UA_NOT_SUPPORTED)),
@@ -629,7 +630,7 @@ async fn a_retired_browser_is_dropped_and_the_error_returned() -> TestResult {
         user_agent(158)
     );
     let outcome = client
-        .solve_cloudflare_challenge_workflow(&session, &website_url(&server), JSD_PAGE)
+        .solve_cloudflare_challenge(&session, &website_url(&server), JSD_PAGE)
         .await?;
     let CloudflareOutcome::Passed(clearance) = outcome else {
         panic!("want a pass, got {outcome:?}");
@@ -655,10 +656,10 @@ async fn an_unusable_address_fails_before_any_task() -> TestResult {
     let client = client(&server)?;
     let session = session();
     let challenge = client
-        .solve_cloudflare_challenge_workflow(&session, "example.com/login", JSD_PAGE)
+        .solve_cloudflare_challenge(&session, "example.com/login", JSD_PAGE)
         .await;
     let turnstile = client
-        .solve_cloudflare_turnstile_workflow(&session, "ftp://example.com/", "0x4AAA", "", "")
+        .solve_cloudflare_turnstile_challenge(&session, "ftp://example.com/", "0x4AAA", "", "")
         .await;
     for result in [challenge.map(|_| ()), turnstile.map(|_| ())] {
         assert!(
@@ -676,12 +677,12 @@ async fn the_workflow_futures_are_send() -> ezcapsolver::Result<()> {
         AsyncEzCapSolverClient::with_config(ClientConfig::default().with_client_key("client-key"))?;
     let session = session();
     drop(assert_send(client.cloudflare_browser()));
-    drop(assert_send(client.solve_cloudflare_challenge_workflow(
+    drop(assert_send(client.solve_cloudflare_challenge(
         &session,
         "https://example.com/",
         JSD_PAGE,
     )));
-    drop(assert_send(client.solve_cloudflare_turnstile_workflow(
+    drop(assert_send(client.solve_cloudflare_turnstile_challenge(
         &session,
         "https://example.com/login",
         "0x4AAA",

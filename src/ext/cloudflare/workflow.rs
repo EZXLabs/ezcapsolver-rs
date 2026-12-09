@@ -27,7 +27,7 @@ use crate::{
 const CLICK_THRESHOLD_CHARS: usize = 12_000;
 /// Pause before the click step, as the reference flow takes.
 const CLICK_DELAY: Duration = Duration::from_secs(1);
-/// Text of a 5-second page, still there when a submission was not accepted.
+/// Text of a challenge page, still there when a submission was not accepted.
 const STILL_CHALLENGED: &str = "Just a moment...";
 /// Error code of a step refusing the browser of step 1, which the service has
 /// retired.
@@ -49,8 +49,8 @@ struct Widget<'a> {
 /// Where a run of the Turnstile steps 4 to 8 comes from.
 #[derive(Clone, Copy)]
 enum TurnstileMode<'a> {
-    /// The Turnstile a 5-second page embeds.
-    FiveSecond {
+    /// The Turnstile a challenge page embeds.
+    Challenge {
         /// The page's `main_body`.
         main_body: &'a CloudflareMainBody,
         /// The `payload` of step 3.
@@ -109,16 +109,16 @@ impl AsyncEzCapSolverClient {
     ///    them themselves.
     /// 3. Fetch the page through `session`, sending that browser's headers.
     ///
-    /// A page without a 5-second or JSD challenge returns
-    /// [`CloudflareOutcome::NotTriggered`] at once. A 5-second challenge runs
-    /// steps 2 to 9, fetching and posting what each step names, then submits
-    /// the final form back to the page; a JSD or precursor challenge loads its
-    /// script, runs step 11 and posts what it returns. Every request goes
+    /// A page without a challenge returns [`CloudflareOutcome::NotTriggered`]
+    /// at once. A challenge page runs steps 2 to 9, fetching and posting what
+    /// each step names, then submits the final form back to the page; a JSD
+    /// or precursor challenge loads its script, runs step 11 and posts what it
+    /// returns. Every request goes
     /// through `session`, so the cookies Cloudflare issues land in it: keep
     /// using it for the site.
     ///
     /// Every step is a `CloudFlareTaskProxyless` task on the synchronous
-    /// endpoint, so a run costs 7 or 8 tasks for a 5-second challenge (step 7
+    /// endpoint, so a run costs 7 or 8 tasks for a challenge page (step 7
     /// runs only when Cloudflare asks for a click), or 1 for a JSD challenge.
     /// A step answering `Cloudflare_UA_NOT_SUPPORTED` means the service has
     /// retired the browser: the error is returned, and the next
@@ -138,7 +138,7 @@ impl AsyncEzCapSolverClient {
     ///   `Cloudflare_UA_NOT_SUPPORTED`.
     ///
     /// [`RedirectPolicy::None`]: lkrequest::RedirectPolicy::None
-    pub async fn solve_cloudflare_challenge_workflow(
+    pub async fn solve_cloudflare_challenge(
         &self,
         session: &Session,
         website_url: &str,
@@ -155,7 +155,7 @@ impl AsyncEzCapSolverClient {
         let run = if let PageKind::Jsd { is_precursor } = kind {
             self.jsd_flow(&browser, &site, html, is_precursor).await
         } else {
-            self.five_second_flow(&browser, &site, html).await
+            self.challenge_page_flow(&browser, &site, html).await
         };
         if let Err(error) = &run {
             self.forget_retired_browser(&identity, error).await;
@@ -171,7 +171,7 @@ impl AsyncEzCapSolverClient {
     /// Gets a token for a standalone Cloudflare Turnstile widget, through your
     /// session.
     ///
-    /// Build `session` as for [`Self::solve_cloudflare_challenge_workflow`].
+    /// Build `session` as for [`Self::solve_cloudflare_challenge`].
     /// Step 10 names the Turnstile version the widget's page address is built
     /// from, and steps 4 to 8 work through the widget, loading and posting
     /// what each one names through `session`. Step 8 returns the token. Pass
@@ -186,7 +186,7 @@ impl AsyncEzCapSolverClient {
     /// more on the new one. When that one is refused too, the error is
     /// returned and the next run asks step 10 first. A step answering
     /// `Cloudflare_UA_NOT_SUPPORTED` is returned as it is with
-    /// [`Self::solve_cloudflare_challenge_workflow`], and the next
+    /// [`Self::solve_cloudflare_challenge`], and the next
     /// [`Self::cloudflare_browser`] asks step 1 for a new browser.
     ///
     /// Submit the token with the headers of
@@ -200,7 +200,7 @@ impl AsyncEzCapSolverClient {
     ///   fails.
     /// - Any error of the API calls, as from
     ///   [`Self::sync_solve_cloudflare_task_proxyless`].
-    pub async fn solve_cloudflare_turnstile_workflow(
+    pub async fn solve_cloudflare_turnstile_challenge(
         &self,
         session: &Session,
         website_url: &str,
@@ -213,13 +213,13 @@ impl AsyncEzCapSolverClient {
             action,
             cdata,
         };
-        self.turnstile_workflow_at(session, website_url, &widget, CHALLENGES_ORIGIN)
+        self.turnstile_challenge_at(session, website_url, &widget, CHALLENGES_ORIGIN)
             .await
     }
 
     /// The Turnstile workflow with the origin its pages load from, which tests
     /// point at a local server.
-    async fn turnstile_workflow_at(
+    async fn turnstile_challenge_at(
         &self,
         session: &Session,
         website_url: &str,
@@ -411,9 +411,9 @@ impl AsyncEzCapSolverClient {
         Ok(now_version)
     }
 
-    /// The 5-second challenge: steps 2 and 3, the Turnstile the page embeds,
+    /// The challenge page: steps 2 and 3, the Turnstile the page embeds,
     /// then step 9 and the final submission (`solve_normal_challenge`).
-    async fn five_second_flow(
+    async fn challenge_page_flow(
         &self,
         browser: &Browser<'_>,
         site: &SiteAddress,
@@ -476,7 +476,7 @@ impl AsyncEzCapSolverClient {
                 TurnstileRun {
                     website_url,
                     page_url: &turn_page_url,
-                    mode: TurnstileMode::FiveSecond {
+                    mode: TurnstileMode::Challenge {
                         main_body: &main_body,
                         first_flow_payload: &first_flow_payload,
                         script_payload: &script_payload,
@@ -604,9 +604,9 @@ impl AsyncEzCapSolverClient {
         })
     }
 
-    /// Steps 4 to 8 on one Turnstile, shared by the 5-second and standalone
-    /// flows. Returns the `encodePayload` of step 8: the small-array payload
-    /// of a 5-second challenge, or the token of a standalone widget.
+    /// Steps 4 to 8 on one Turnstile, shared by the challenge and the Turnstile
+    /// challenge flows. Returns the `encodePayload` of step 8: the small-array
+    /// payload of a challenge page, or the token of a standalone widget.
     async fn turnstile_core(&self, browser: &Browser<'_>, run: TurnstileRun<'_>) -> Result<String> {
         let identity = browser.identity();
         let TurnstileRun {
@@ -624,7 +624,7 @@ impl AsyncEzCapSolverClient {
             .website_url(website_url)
             .first_flow_data_5s_turn_page_url(page_url);
         let task = match mode {
-            TurnstileMode::FiveSecond {
+            TurnstileMode::Challenge {
                 main_body,
                 first_flow_payload,
                 ..
@@ -733,7 +733,7 @@ impl AsyncEzCapSolverClient {
             .turnstile_script_payload(script.payload)
             .big_array_payload(big_array_payload);
         let task = match mode {
-            TurnstileMode::FiveSecond {
+            TurnstileMode::Challenge {
                 first_flow_payload,
                 script_payload,
                 ..

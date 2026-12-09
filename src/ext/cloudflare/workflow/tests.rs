@@ -317,7 +317,7 @@ async fn turnstile_site(server: &mut ServerGuard, scenario: Scenario) -> Vec<Moc
             .create_async()
             .await,
         answer(server, step(7, json!({})), json!({}), 0).await,
-        // The whole task, so a 5-second payload sneaking in fails the match.
+        // The whole task, so a challenge payload sneaking in fails the match.
         answer(
             server,
             Matcher::Json(json!({
@@ -363,7 +363,7 @@ async fn a_turnstile_run_returns_the_step_8_token() -> TestResult {
     let mocks = turnstile_site(&mut server, completing(&url, "b")).await;
 
     let token = client(&server)?
-        .turnstile_workflow_at(&session(), WEBSITE_URL, &widget(), &url)
+        .turnstile_challenge_at(&session(), WEBSITE_URL, &widget(), &url)
         .await?;
     assert_eq!(token.token, "0.token-value");
     assert_eq!(token.browser.user_agent, user_agent(157));
@@ -386,7 +386,7 @@ async fn a_broken_token_probe_still_finishes_the_run() -> TestResult {
     .await;
 
     let token = client(&server)?
-        .turnstile_workflow_at(&session(), WEBSITE_URL, &widget(), &url)
+        .turnstile_challenge_at(&session(), WEBSITE_URL, &widget(), &url)
         .await?;
     assert_eq!(token.token, "0.token-value");
     assert_all(&mocks).await;
@@ -408,7 +408,7 @@ async fn a_probe_image_that_is_not_a_png_fails_the_run() -> TestResult {
     .await;
 
     let result = client(&server)?
-        .turnstile_workflow_at(&session(), WEBSITE_URL, &widget(), &url)
+        .turnstile_challenge_at(&session(), WEBSITE_URL, &widget(), &url)
         .await;
     assert!(
         matches!(&result, Err(Error::Cloudflare(message)) if message.contains("text/html")),
@@ -465,7 +465,7 @@ async fn a_retired_turnstile_version_is_replaced_and_the_widget_retried_once() -
     mocks.extend(turnstile_site(&mut server, completing(&url, "b")).await);
 
     let token = client(&server)?
-        .turnstile_workflow_at(&session(), WEBSITE_URL, &widget(), &url)
+        .turnstile_challenge_at(&session(), WEBSITE_URL, &widget(), &url)
         .await?;
     assert_eq!(token.token, "0.token-value");
     assert_all(&mocks).await;
@@ -495,7 +495,7 @@ async fn a_turnstile_version_refused_on_the_retry_is_dropped_too() -> TestResult
     let client = client(&server)?;
     let session = session();
     let first = client
-        .turnstile_workflow_at(&session, WEBSITE_URL, &widget(), &url)
+        .turnstile_challenge_at(&session, WEBSITE_URL, &widget(), &url)
         .await;
     assert!(
         refused(&first, TURNSTILE_VERSION_NOT_SUPPORTED),
@@ -503,7 +503,7 @@ async fn a_turnstile_version_refused_on_the_retry_is_dropped_too() -> TestResult
     );
     // One retry, not a loop; and the next run starts from a new step 10.
     let token = client
-        .turnstile_workflow_at(&session, WEBSITE_URL, &widget(), &url)
+        .turnstile_challenge_at(&session, WEBSITE_URL, &widget(), &url)
         .await?;
     assert_eq!(token.token, "0.token-value");
     assert_all(&mocks).await;
@@ -529,7 +529,7 @@ async fn a_retired_browser_in_a_turnstile_run_is_dropped_too() -> TestResult {
 
     let client = client(&server)?;
     let result = client
-        .turnstile_workflow_at(&session(), WEBSITE_URL, &widget(), &url)
+        .turnstile_challenge_at(&session(), WEBSITE_URL, &widget(), &url)
         .await;
     assert!(refused(&result, UA_NOT_SUPPORTED), "{result:?}");
     // Not retried, and the Turnstile version stays kept, but the browser is
@@ -562,7 +562,7 @@ async fn a_failed_step_is_logged_with_its_number() -> TestResult {
     let _capture = logs.capture();
 
     let result = client(&server)?
-        .turnstile_workflow_at(&session(), WEBSITE_URL, &widget(), &url)
+        .turnstile_challenge_at(&session(), WEBSITE_URL, &widget(), &url)
         .await;
     assert!(refused(&result, "ERROR_SERVICE_UNAVAILABLE"), "{result:?}");
     // The error does not say which step it came from; the log does, once.

@@ -6,7 +6,7 @@
 //! Needs the `cf` feature:
 //!
 //! ```text
-//! cargo run --example cloudflare_challenge_workflow --features cf
+//! cargo run --example cloudflare_challenge --features cf
 //! ```
 //!
 //! Fetch the page through your lkrequest session as the browser the service
@@ -87,7 +87,7 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     // Solve task challenges
     match client
-        .solve_cloudflare_challenge_workflow(&session, WEBSITE_URL, page.text()?)
+        .solve_cloudflare_challenge(&session, WEBSITE_URL, page.text()?)
         .await?
     {
         CloudflareOutcome::Passed(clearance) => {

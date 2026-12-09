@@ -1,12 +1,12 @@
-//! Demonstrates how to use EzCaptchaSolver to get a token for a standalone
-//! Cloudflare Turnstile widget, through your own session.
+//! Demonstrates how to use EzCaptchaSolver to get the token of a standalone
+//! Cloudflare Turnstile challenge, through your own session.
 //!
 //! **Task type:** [`CloudFlareTaskProxyless`], every step run inside the call.
 //!
 //! Needs the `cf` feature:
 //!
 //! ```text
-//! cargo run --example cloudflare_turnstile_workflow --features cf
+//! cargo run --example cloudflare_turnstile_challenge --features cf
 //! ```
 //!
 //! The service never visits the site, and the SDK does not open sessions. You
@@ -41,7 +41,7 @@ async fn main() -> anyhow::Result<()> {
     let client = AsyncEzCapSolverClient::with_client_key("YOUR_API_KEY")?;
     // Pass an empty `action` or `cdata` when the widget sets none.
     let token = client
-        .solve_cloudflare_turnstile_workflow(
+        .solve_cloudflare_turnstile_challenge(
             &session,
             "https://example.com/login",
             "0x4AAAAAAA...",

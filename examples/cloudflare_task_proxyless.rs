@@ -20,7 +20,7 @@
 //!    reply then stands in for it.
 //! 5. Step 8 turns the last reply into the token.
 //!
-//! The 5-second challenge runs steps 2 to 9 around the same core, and a JSD or
+//! A challenge page runs steps 2 to 9 around the same core, and a JSD or
 //! precursor page takes step 11 alone; `CloudflareTask` describes both.
 //!
 //! For detailed usage instructions, see the
