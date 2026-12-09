@@ -24,7 +24,8 @@ pub(crate) struct CloudflareVersions {
 /// One answer of the service, fetched on first use and kept until a step
 /// reports it retired.
 pub(super) struct Cached<T> {
-    /// The answer; empty before the first fetch and after a failed one.
+    /// The answer; empty before the first fetch, after a failed one, and
+    /// after a discard.
     slot: Mutex<Option<Arc<T>>>,
 }
 
@@ -50,41 +51,25 @@ impl<T> Cached<T> {
         if let Some(value) = slot.as_ref() {
             return Ok(Arc::clone(value));
         }
-        fill(&mut slot, fetch).await
+        let value = Arc::new(fetch.await?);
+        *slot = Some(Arc::clone(&value));
+        Ok(value)
     }
 
-    /// An answer to use instead of `retired`, which a step reported no longer
-    /// supported.
+    /// Drops `retired`, which a step reported no longer supported.
     ///
-    /// `fetch` runs only while `retired` is still the kept answer: callers that
-    /// ran into it together pay for one replacement, and those after the first
-    /// get the replacement it fetched.
-    pub(super) async fn replace(
-        &self,
-        retired: &Arc<T>,
-        fetch: impl Future<Output = Result<T>>,
-    ) -> Result<Arc<T>> {
+    /// The next [`Self::get_or_fetch`] fetches a replacement. A replacement
+    /// another run already fetched is kept, so runs that ran into the same
+    /// retired answer together pay for one new one.
+    pub(super) async fn discard(&self, retired: &Arc<T>) {
         let mut slot = self.slot.lock().await;
-        if let Some(value) = slot.as_ref()
-            && !Arc::ptr_eq(value, retired)
+        if slot
+            .as_ref()
+            .is_some_and(|value| Arc::ptr_eq(value, retired))
         {
-            return Ok(Arc::clone(value));
+            *slot = None;
         }
-        // Dropped first, so a failed fetch leaves the next caller to fetch
-        // again instead of reusing what the service retired.
-        *slot = None;
-        fill(&mut slot, fetch).await
     }
-}
-
-/// Runs `fetch` and keeps what it returns in `slot`.
-async fn fill<T>(
-    slot: &mut Option<Arc<T>>,
-    fetch: impl Future<Output = Result<T>>,
-) -> Result<Arc<T>> {
-    let value = Arc::new(fetch.await?);
-    *slot = Some(Arc::clone(&value));
-    Ok(value)
 }
 
 #[cfg(test)]
@@ -136,32 +121,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_retired_answer_is_replaced_once() -> Result<()> {
+    async fn a_discarded_answer_is_fetched_again_once() -> Result<()> {
         let cached = Cached::default();
         let fetches = AtomicUsize::new(0);
         let retired = cached.get_or_fetch(counted(&fetches, "v1")).await?;
 
-        let first = cached.replace(&retired, counted(&fetches, "v2")).await?;
-        // A second run that met the retired answer too gets the replacement.
-        let second = cached.replace(&retired, counted(&fetches, "v3")).await?;
-        let later = cached.get_or_fetch(counted(&fetches, "v4")).await?;
-        assert_eq!(*first, "v2");
-        assert!(Arc::ptr_eq(&first, &second));
-        assert!(Arc::ptr_eq(&first, &later));
+        cached.discard(&retired).await;
+        let replacement = cached.get_or_fetch(counted(&fetches, "v2")).await?;
+        // A second run that met the retired answer too keeps the replacement.
+        cached.discard(&retired).await;
+        let later = cached.get_or_fetch(counted(&fetches, "v3")).await?;
+        assert_eq!(*replacement, "v2");
+        assert!(Arc::ptr_eq(&replacement, &later));
         assert_eq!(fetches.load(Ordering::SeqCst), 2);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn a_failed_replacement_keeps_nothing() -> Result<()> {
-        let cached = Cached::default();
-        let retired = cached.get_or_fetch(async { Ok("v1".to_owned()) }).await?;
-
-        assert!(cached.replace(&retired, failing()).await.is_err());
-        assert_eq!(
-            *cached.get_or_fetch(async { Ok("v2".to_owned()) }).await?,
-            "v2"
-        );
         Ok(())
     }
 }

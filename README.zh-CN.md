@@ -73,7 +73,7 @@ EZCaptchaSolver Rust SDK 是 [EZXLabs](https://ezxlabs.com) 维护的开源 Rust
 | :-: | :---: | :-: | --- |
 | `CloudFlare5STask` | async | [示例](#CloudFlare5STask) | [Cloudflare 5 秒盾](https://ezxlabs.com/zh/products/cloudflare-5s)，**必须**传 `proxy`；返回浏览器状态而非 token |
 | `CloudFlareTurnstileTask` | async | [示例](#CloudFlareTurnstileTask) | [Cloudflare Turnstile](https://ezxlabs.com/zh/products/cloudflare-turnstile)，返回 token |
-| `CloudFlareTaskProxyless` | sync | [示例](#CloudFlareTaskProxyless) | 无代理多步流程，覆盖 5 秒盾、独立 Turnstile 和 JSD，靠 `step` 区分；访问目标站点的请求都由你自己的客户端发出 |
+| `CloudFlareTaskProxyless` | sync | [示例](#CloudFlareTaskProxyless) | 无代理多步流程，覆盖 challenge 页面、JSD 页面和独立 Turnstile challenge，靠 `step` 区分；访问目标站点的请求都由你自己的客户端发出 |
 
 ### [Akamai](https://ezxlabs.com/zh/products/akamai)
 
@@ -603,13 +603,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 步骤。这些请求要带上第 1 步返回的请求头，客户端的 TLS 指纹也要和那个浏览器一致。所有步骤共用
 `CloudflareTask`，靠 `step` 区分，builder 要求必须指定：
 
-- 5 秒盾走第 2 到 9 步；第 6 步载荷的响应达到 12000 个字符时才需要第 7 步。
-- 独立 Turnstile 先走第 10 步，再走第 4 到 8 步，第 8 步返回 token。第 4 步要同时发 `action` 和
-  `cdata`，组件没设置的传空字符串。
+- challenge 页面走第 2 到 9 步；第 6 步载荷的响应达到 12000 个字符时才需要第 7 步。
+- 独立 Turnstile challenge 先走第 10 步，再走第 4 到 8 步，第 8 步返回 token。第 4 步要同时发
+  `action` 和 `cdata`，组件没设置的传空字符串。
 - JSD 或 precursor 页面走第 11 步。
 
 第 1 步和第 10 步的结果会过期：某一步报错误码 `Cloudflare_UA_NOT_SUPPORTED` 时重跑第 1 步，报
-`Cloudflare_TURNSTILE_VERSION_NOT_SUPPORTED` 时重跑第 10 步。完整的 Turnstile 流程见
+`Cloudflare_TURNSTILE_VERSION_NOT_SUPPORTED` 时重跑第 10 步。完整的 Turnstile challenge 流程见
 [`examples/cloudflare_task_proxyless.rs`](./examples/cloudflare_task_proxyless.rs)。
 
 ```rust,no_run

@@ -24,14 +24,13 @@ impl CloudflareStep {
     /// `Cloudflare_UA_NOT_SUPPORTED`, run this step again and restart the flow
     /// with what it returns.
     pub const UA_VERSION: Self = Self(1);
-    /// Step 2: parse the 5-second challenge script and generate the first flow
-    /// payload.
+    /// Step 2: parse the challenge script and generate the first flow payload.
     pub const FIRST_SCRIPT: Self = Self(2);
-    /// Step 3: parse the 5-second first flow response and obtain the Turnstile
-    /// frame URL.
+    /// Step 3: parse the challenge first flow response and obtain the
+    /// Turnstile frame URL.
     pub const FIRST_FLOW: Self = Self(3);
     /// Step 4: parse the Turnstile page and generate its first flow payload
-    /// (shared by 5-second and standalone Turnstile flows).
+    /// (shared by the challenge and Turnstile challenge flows).
     pub const TURNSTILE_SCRIPT: Self = Self(4);
     /// Step 5: parse the Turnstile first flow response and obtain probe URLs.
     pub const TURNSTILE_FIRST_FLOW: Self = Self(5);
@@ -44,10 +43,10 @@ impl CloudflareStep {
     /// second first, and send the reply to its payload on to step 8 in place of
     /// the big-array one. A shorter response goes straight to step 8.
     pub const CLICK_PAYLOAD: Self = Self(7);
-    /// Step 8: build the small-array payload (5-second flow) or extract the
-    /// final Turnstile token (standalone Turnstile flow).
+    /// Step 8: build the small-array payload (challenge flow) or extract the
+    /// final Turnstile token (Turnstile challenge flow).
     pub const SMALL_FLOW: Self = Self(8);
-    /// Step 9: build the final form-encoded submission body for the 5-second
+    /// Step 9: build the final form-encoded submission body for the challenge
     /// flow.
     pub const FINAL_SUBMIT: Self = Self(9);
     /// Step 10: fetch the current Turnstile path version (`now_version`).
@@ -82,9 +81,9 @@ impl From<u8> for CloudflareStep {
     }
 }
 
-/// Parsed 5-second challenge homepage metadata passed as `main_body`.
+/// Parsed challenge page metadata passed as `main_body`.
 ///
-/// Sent in steps 2, 3, 4 (5-second mode), and 9 of [`CloudflareTask`].
+/// Sent in steps 2, 3, 4 (challenge mode), and 9 of [`CloudflareTask`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, bon::Builder)]
 #[builder(on(String, into))]
 pub struct CloudflareMainBody {
@@ -153,11 +152,11 @@ pub struct CloudflareJsdPage {
 /// - **Metadata**: [`CloudflareStep::UA_VERSION`] (step 1) fetches the
 ///   supported browser UA and Client Hints; [`CloudflareStep::TURNSTILE_VERSION`]
 ///   (step 10) fetches the Turnstile path version.
-/// - **5-second / managed challenge**: steps 2, 3, 4, 5, 6, optional 7, 8, 9.
-/// - **Standalone Turnstile**: steps 4, 5, 6, optional 7, 8 (step 4 sends both
-///   `action` and `cdata`, an empty string for one the widget does not set,
-///   instead of `first_flow_data_5s_payload` and `main_body`; step 8 omits
-///   `first_flow_data_5s_payload` and `script_5s_payload`).
+/// - **Challenge page**: steps 2, 3, 4, 5, 6, optional 7, 8, 9.
+/// - **Standalone Turnstile challenge**: steps 4, 5, 6, optional 7, 8 (step 4
+///   sends both `action` and `cdata`, an empty string for one the widget does
+///   not set, instead of `first_flow_data_5s_payload` and `main_body`; step 8
+///   omits `first_flow_data_5s_payload` and `script_5s_payload`).
 /// - **JSD / precursor**: [`CloudflareStep::JSD`] (step 11).
 ///
 /// Unset optional fields are omitted from the serialized JSON so shared steps
@@ -178,16 +177,16 @@ pub struct CloudflareTask {
     /// Browser `Sec-CH-UA-Full-Version` header from step 1 (steps 2, 11).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sec_ch_ua_full_version: Option<String>,
-    /// Base64-encoded challenge script fetched from the 5-second page (step 2).
+    /// Base64-encoded challenge script fetched from the challenge page (step 2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_script_text: Option<String>,
-    /// Parsed 5-second challenge homepage metadata (steps 2, 3, 4 in 5s mode, 9).
+    /// Parsed challenge page metadata (steps 2, 3, 4 in challenge mode, 9).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_body: Option<CloudflareMainBody>,
     /// Raw response body from posting the step-2 payload to `first_flow_url` (step 3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_flow_5s: Option<String>,
-    /// Opaque state `payload` returned by step 2 (steps 3, 8 in 5s mode, 9).
+    /// Opaque state `payload` returned by step 2 (steps 3, 8 in challenge mode, 9).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script_5s_payload: Option<Value>,
     /// `first_flow_url` returned by step 2 (step 3).
@@ -196,14 +195,14 @@ pub struct CloudflareTask {
     /// Base64-encoded Turnstile iframe or page HTML (step 4).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turnstile_page: Option<String>,
-    /// Opaque state `payload` returned by step 3 (steps 4 and 8 in 5s mode).
+    /// Opaque state `payload` returned by step 3 (steps 4 and 8 in challenge mode).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_flow_data_5s_payload: Option<Value>,
     /// Turnstile page URL (steps 4, 5, 7).
     ///
-    /// The 5-second flow takes `turnPageUrl` from step 3. Standalone Turnstile
-    /// builds it from step 10's `now_version`, five random characters from
-    /// `[a-z0-9]` and the widget's site key:
+    /// The challenge flow takes `turnPageUrl` from step 3. A standalone
+    /// Turnstile challenge builds it from step 10's `now_version`, five random
+    /// characters from `[a-z0-9]` and the widget's site key:
     ///
     /// `https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/{now_version}/turnstile/f/av0/rch/{random}/{site_key}/light/fbE/new/normal?lang=auto`
     #[serde(
@@ -214,7 +213,7 @@ pub struct CloudflareTask {
     /// Turnstile `action` parameter (step 4 in standalone Turnstile mode).
     ///
     /// Standalone Turnstile sends it together with [`Self::cdata`], as an empty
-    /// string when the widget sets none. The 5-second flow sends neither.
+    /// string when the widget sets none. The challenge flow sends neither.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     /// Turnstile `cdata` parameter (step 4 in standalone Turnstile mode).

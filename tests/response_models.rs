@@ -653,7 +653,7 @@ fn every_cloudflare_step_decodes_into_one_structure() -> Result<(), Box<dyn std:
     assert!(step1.to_turnstile_script().is_none());
     assert!(step1.extra.is_empty());
 
-    // Step 2: 5s first script response.
+    // Step 2: challenge first script response.
     let step2: CloudflareSolution = serde_json::from_value(json!({
         "payload": {"token": 1},
         "first_flow_url": "https://example.com/flow/1",
@@ -666,7 +666,7 @@ fn every_cloudflare_step_decodes_into_one_structure() -> Result<(), Box<dyn std:
     );
     assert_eq!(step2.encode_payload.as_deref(), Some("enc-2"));
 
-    // Step 3: 5s first flow response.
+    // Step 3: challenge first flow response.
     let step3: CloudflareSolution = serde_json::from_value(json!({
         "payload": [1, 2, 3],
         "turnPageUrl": "https://challenges.cloudflare.com/turn"

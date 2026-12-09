@@ -13,8 +13,8 @@ use serde_json::Value;
 use super::literal::{JS_STRING, continues_expression, decode_string, object_end, pattern};
 use crate::{CloudflareMainBody, Error, Result};
 
-/// Text only a 5-second challenge page carries.
-const FIVE_SECOND_MARKER: &str = "cf_chl_rt_tk";
+/// Text only a challenge page carries.
+const CHALLENGE_MARKER: &str = "cf_chl_rt_tk";
 /// Text only a JSD or precursor page carries.
 const JSD_MARKER: &str = "__CF$cv$params=";
 /// What tells a precursor page from a JSD one.
@@ -22,12 +22,12 @@ const PRECURSOR_MARKER: &str = "/scripts/precursor";
 /// Where the JSD parameters object starts.
 const JSD_PARAMS_START: &str = "window.__CF$cv$params={";
 
-/// Options a 5-second page must carry, each as a non-empty string.
+/// Options a challenge page must carry, each as a non-empty string.
 const REQUIRED_OPTIONS: [&str; 11] = [
     "cvId", "cZone", "cType", "cRay", "cH", "cUPMDTk", "cFPWv", "cITimeS", "fa", "md", "mdrd",
 ];
 
-/// The assignment of the 5-second options object.
+/// The assignment of the challenge page's options object.
 static OPTIONS_START: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"window\s*\.\s*_cf_chl_opt\s*=\s*"));
 /// The challenge script address the page loads, as `.src = '…'`.
@@ -45,8 +45,8 @@ static CHALLENGE_TOKEN: LazyLock<Regex> = LazyLock::new(|| pattern(r"__cf_chl_tk
 /// Which Cloudflare challenge a page carries.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PageKind {
-    /// The 5-second (managed) challenge.
-    FiveSecond,
+    /// The challenge page (managed).
+    Challenge,
     /// The JSD challenge, or its precursor variant.
     Jsd {
         /// Whether the page loads the precursor script instead of the JSD one.
@@ -56,11 +56,11 @@ pub(super) enum PageKind {
     Plain,
 }
 
-/// Tells which challenge a page carries, checking the 5-second marker first
+/// Tells which challenge a page carries, checking the challenge page marker first
 /// as `solve_cloudflare_challenge` does.
 pub(super) fn classify(page: &str) -> PageKind {
-    if page.contains(FIVE_SECOND_MARKER) {
-        PageKind::FiveSecond
+    if page.contains(CHALLENGE_MARKER) {
+        PageKind::Challenge
     } else if page.contains(JSD_MARKER) {
         PageKind::Jsd {
             is_precursor: page.contains(PRECURSOR_MARKER),
@@ -70,13 +70,13 @@ pub(super) fn classify(page: &str) -> PageKind {
     }
 }
 
-/// Reads a 5-second challenge page into the `main_body` the steps take, like
+/// Reads a challenge page into the `main_body` the steps take, like
 /// `scrape_5s_first_page`.
 ///
 /// `origin` is the page's `scheme://host[:port]`; the history path is
 /// appended to it.
 pub(super) fn parse_challenge_page(page: &str, origin: &str) -> Result<CloudflareMainBody> {
-    if !page.contains(FIVE_SECOND_MARKER) {
+    if !page.contains(CHALLENGE_MARKER) {
         return Err(page_error("no 5-second challenge found"));
     }
     let start = OPTIONS_START
@@ -220,7 +220,7 @@ pub(super) fn parse_jsd_params(page: &str) -> Result<JsdParams> {
     })
 }
 
-/// The `__cf_chl_tk=…` pair inside `cUPMDTk`, which the final 5-second
+/// The `__cf_chl_tk=…` pair inside `cUPMDTk`, which the final challenge
 /// submission carries in its referer, as `send_hash` reads it.
 pub(super) fn challenge_token(c_upmd_tk: &str) -> Result<String> {
     let token = CHALLENGE_TOKEN
@@ -245,10 +245,10 @@ mod tests {
     use super::*;
     use crate::Error;
 
-    /// A 5-second challenge page, cut down to what the flow reads.
-    const FIVE_SECOND_PAGE: &str = r#"<html><head><title>Just a moment...</title></head><body><script>(function(){window._cf_chl_opt = {cvId: '3',cZone: 'example.com',cType: 'managed',cRay: 'ray123',cH: 'ch-value',cUPMDTk: "\/?__cf_chl_tk=tk123",cFPWv: 'b',cITimeS: '1733650000',cTplC: 0,fa: "\/?__cf_chl_f_tk=fa123",md: 'md-value',mdrd: 'mdrd-value'};var cpo = document.createElement('script');cpo.src = '/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=ray123';history.replaceState(null, null, "\/?__cf_chl_rt_tk=rt123" + window._cf_chl_opt.cOgUHash);document.getElementsByTagName('head')[0].appendChild(cpo);}());</script></body></html>"#;
+    /// A challenge page, cut down to what the flow reads.
+    const CHALLENGE_PAGE: &str = r#"<html><head><title>Just a moment...</title></head><body><script>(function(){window._cf_chl_opt = {cvId: '3',cZone: 'example.com',cType: 'managed',cRay: 'ray123',cH: 'ch-value',cUPMDTk: "\/?__cf_chl_tk=tk123",cFPWv: 'b',cITimeS: '1733650000',cTplC: 0,fa: "\/?__cf_chl_f_tk=fa123",md: 'md-value',mdrd: 'mdrd-value'};var cpo = document.createElement('script');cpo.src = '/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=ray123';history.replaceState(null, null, "\/?__cf_chl_rt_tk=rt123" + window._cf_chl_opt.cOgUHash);document.getElementsByTagName('head')[0].appendChild(cpo);}());</script></body></html>"#;
 
-    /// The options object of [`FIVE_SECOND_PAGE`] as compact JSON, in source order.
+    /// The options object of [`CHALLENGE_PAGE`] as compact JSON, in source order.
     const OPTIONS_JSON: &str = r#"{"cvId":"3","cZone":"example.com","cType":"managed","cRay":"ray123","cH":"ch-value","cUPMDTk":"/?__cf_chl_tk=tk123","cFPWv":"b","cITimeS":"1733650000","cTplC":0,"fa":"/?__cf_chl_f_tk=fa123","md":"md-value","mdrd":"mdrd-value"}"#;
 
     /// Decodes a `main_body.payload` back into its JSON text.
@@ -260,8 +260,8 @@ mod tests {
     #[test]
     fn pages_are_classified_by_their_markers() {
         let precursor = "<script>window.__CF$cv$params={r:'a'};</script><script src=\"/cdn-cgi/challenge-platform/scripts/precursor/main.js\"></script>";
-        let both = format!("{FIVE_SECOND_PAGE}<script>window.__CF$cv$params={{r:'a'}};</script>");
-        assert_eq!(classify(FIVE_SECOND_PAGE), PageKind::FiveSecond);
+        let both = format!("{CHALLENGE_PAGE}<script>window.__CF$cv$params={{r:'a'}};</script>");
+        assert_eq!(classify(CHALLENGE_PAGE), PageKind::Challenge);
         assert_eq!(classify(precursor), PageKind::Jsd { is_precursor: true });
         assert_eq!(
             classify("<script>window.__CF$cv$params={r:'a'};</script>"),
@@ -270,12 +270,12 @@ mod tests {
             }
         );
         assert_eq!(classify("<html>ok</html>"), PageKind::Plain);
-        assert_eq!(classify(&both), PageKind::FiveSecond);
+        assert_eq!(classify(&both), PageKind::Challenge);
     }
 
     #[test]
     fn a_challenge_page_parses_into_main_body() -> Result<()> {
-        let main_body = parse_challenge_page(FIVE_SECOND_PAGE, "https://example.com")?;
+        let main_body = parse_challenge_page(CHALLENGE_PAGE, "https://example.com")?;
         assert_eq!(
             main_body.url,
             "/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=ray123"
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn the_payload_escapes_non_ascii_like_python() -> Result<()> {
-        let page = FIVE_SECOND_PAGE.replace("cZone: 'example.com'", "cZone: 'bücher.example'");
+        let page = CHALLENGE_PAGE.replace("cZone: 'example.com'", "cZone: 'bücher.example'");
         let main_body = parse_challenge_page(&page, "https://example.com")?;
         let json = payload_json(&main_body.payload);
         let escaped = format!("\"cZone\":\"b{}u00fccher.example\"", '\\');
@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn a_missing_option_is_rejected() {
-        let page = FIVE_SECOND_PAGE.replace("cH: 'ch-value',", "");
+        let page = CHALLENGE_PAGE.replace("cH: 'ch-value',", "");
         let result = parse_challenge_page(&page, "https://example.com");
         assert!(
             matches!(&result, Err(Error::Cloudflare(message)) if message.contains("cH")),
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn an_options_object_inside_an_expression_is_rejected() {
-        let page = FIVE_SECOND_PAGE.replace("mdrd: 'mdrd-value'};", "mdrd: 'mdrd-value'}.x;");
+        let page = CHALLENGE_PAGE.replace("mdrd: 'mdrd-value'};", "mdrd: 'mdrd-value'}.x;");
         let result = parse_challenge_page(&page, "https://example.com");
         assert!(
             matches!(&result, Err(Error::Cloudflare(message)) if message.contains("expression")),
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn a_history_path_without_a_token_is_rejected() {
         let page =
-            FIVE_SECOND_PAGE.replace(r#""\/?__cf_chl_rt_tk=rt123""#, r#""\/?__cf_chl_rt_tk=""#);
+            CHALLENGE_PAGE.replace(r#""\/?__cf_chl_rt_tk=rt123""#, r#""\/?__cf_chl_rt_tk=""#);
         let result = parse_challenge_page(&page, "https://example.com");
         assert!(
             matches!(&result, Err(Error::Cloudflare(message)) if message.contains("token")),

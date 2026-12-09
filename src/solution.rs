@@ -240,7 +240,7 @@ pub struct CloudflareSolution {
         skip_serializing_if = "Option::is_none"
     )]
     pub encode_payload: Option<String>,
-    /// Step 2: URL for posting the 5-second flow payloads.
+    /// Step 2: URL for posting the challenge flow payloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_flow_url: Option<String>,
     /// Step 3: Turnstile iframe URL to load next.

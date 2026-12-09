@@ -1,21 +1,21 @@
 //! The Cloudflare workflows on the async client.
 //!
 //! Every step is a `CloudFlareTaskProxyless` task on the synchronous endpoint;
-//! between steps the browser fetches what the last one named. The order and
-//! the parameters follow the reference flow (`cf-demo/CloudFlare.py`).
+//! between steps the caller's session fetches what the last one named. The
+//! order and the parameters follow the reference flow (`cf-demo/CloudFlare.py`).
 
 use std::{sync::Arc, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use lkrequest::Session;
 use serde_json::Value;
 use tracing::{debug, info, warn};
 use url::Url;
 
 use super::{
-    CloudflareBrowser, CloudflareChallenge, CloudflareClearance, CloudflareOutcome,
-    CloudflareTurnstile, CloudflareTurnstileToken,
+    CloudflareBrowser, CloudflareClearance, CloudflareOutcome, CloudflareTurnstileToken,
     address::{CHALLENGES_ORIGIN, SiteAddress, random_segment, turnstile_page_url},
-    browser::{Browser, tls_preset},
+    browser::Browser,
     page::{PageKind, challenge_token, classify, parse_challenge_page, parse_jsd_params},
 };
 use crate::{
@@ -27,7 +27,7 @@ use crate::{
 const CLICK_THRESHOLD_CHARS: usize = 12_000;
 /// Pause before the click step, as the reference flow takes.
 const CLICK_DELAY: Duration = Duration::from_secs(1);
-/// Text of a 5-second page, still there when a submission was not accepted.
+/// Text of a challenge page, still there when a submission was not accepted.
 const STILL_CHALLENGED: &str = "Just a moment...";
 /// Error code of a step refusing the browser of step 1, which the service has
 /// retired.
@@ -36,11 +36,21 @@ const UA_NOT_SUPPORTED: &str = "Cloudflare_UA_NOT_SUPPORTED";
 /// service has retired.
 const TURNSTILE_VERSION_NOT_SUPPORTED: &str = "Cloudflare_TURNSTILE_VERSION_NOT_SUPPORTED";
 
+/// A standalone Turnstile widget, as the caller names it.
+struct Widget<'a> {
+    /// The widget's site key, its `data-sitekey`.
+    website_key: &'a str,
+    /// The widget's `action`.
+    action: &'a str,
+    /// The widget's `cdata`.
+    cdata: &'a str,
+}
+
 /// Where a run of the Turnstile steps 4 to 8 comes from.
 #[derive(Clone, Copy)]
 enum TurnstileMode<'a> {
-    /// The Turnstile a 5-second page embeds.
-    FiveSecond {
+    /// The Turnstile a challenge page embeds.
+    Challenge {
         /// The page's `main_body`.
         main_body: &'a CloudflareMainBody,
         /// The `payload` of step 3.
@@ -68,166 +78,89 @@ struct TurnstileRun<'a> {
 }
 
 impl AsyncEzCapSolverClient {
-    /// Clears the Cloudflare challenge in front of a page and returns the
-    /// cookies it leaves.
+    /// Returns the browser the Cloudflare workflows present, asking step 1 the
+    /// first time.
     ///
-    /// Only the page address is needed; the whole flow runs inside this call:
-    ///
-    /// 1. Step 1 names the browser to present: its headers go on every
-    ///    browser-side request, and its Chrome version picks the TLS
-    ///    fingerprint.
-    /// 2. The target page is fetched. A page without a 5-second or JSD
-    ///    challenge ends the run with [`CloudflareOutcome::NotTriggered`].
-    /// 3. A 5-second challenge runs steps 2 to 9, fetching and posting what
-    ///    each step names, then submits the final form back to the page.
-    /// 4. A JSD or precursor challenge loads its script and runs step 11, then
-    ///    posts the submission it returns.
-    ///
-    /// Every step is a `CloudFlareTaskProxyless` task on the synchronous
-    /// endpoint, so a run costs 7 or 8 tasks for a 5-second challenge (step 7
-    /// runs only when Cloudflare asks for a click), or 1 for a JSD challenge.
-    /// Step 1 is asked once per client, clones included, and its browser kept
-    /// for later runs. A step answering `Cloudflare_UA_NOT_SUPPORTED` means
-    /// the service has retired that browser: step 1 is asked again and the
-    /// run starts over once with the new one.
-    ///
-    /// The cookies are tied to the browser in [`CloudflareClearance::browser`]
-    /// and to the IP of [`CloudflareChallenge::proxy`]: keep using both on the
-    /// requests that carry them.
+    /// Step 1 runs once per client, clones included; later calls return the
+    /// same browser until a workflow reports it retired. Fetch the page with
+    /// these headers, through a session whose TLS fingerprint is that of the
+    /// same Chrome version.
     ///
     /// # Errors
     ///
-    /// - [`Error::Cloudflare`] when the flow cannot go on: an unusable
-    ///   `target_url`, a browser step 1 returned without a TLS fingerprint, a
-    ///   page or step answer missing what the next step needs, or a
-    ///   submission Cloudflare did not accept.
-    /// - [`Error::CloudflareBrowserRequest`] when a request to the protected
-    ///   site or to Cloudflare fails.
-    /// - Any error of the API calls, as from
+    /// - [`Error::Cloudflare`] when step 1 answers without a field of the
+    ///   browser; nothing is kept, so the next call asks again.
+    /// - Any error of the API call, as from
     ///   [`Self::sync_solve_cloudflare_task_proxyless`].
-    pub async fn solve_cloudflare_challenge_workflow(
-        &self,
-        challenge: &CloudflareChallenge,
-    ) -> Result<CloudflareOutcome> {
-        let site = SiteAddress::parse(&challenge.target_url, "target_url")?;
-        let browser = self.cloudflare_browser().await?;
-        match self.challenge_run(challenge, &site, &browser).await {
-            Err(error) if has_error_code(&error, UA_NOT_SUPPORTED) => {
-                warn!(
-                    %error,
-                    user_agent = %browser.user_agent,
-                    "the service no longer supports the kept cloudflare browser; asking step 1 again and retrying the run once"
-                );
-                let browser = self
-                    .cloudflare
-                    .browser
-                    .replace(&browser, self.fetch_cloudflare_browser())
-                    .await?;
-                self.challenge_run(challenge, &site, &browser).await
-            }
-            outcome => outcome,
-        }
+    pub async fn cloudflare_browser(&self) -> Result<CloudflareBrowser> {
+        let browser = self.kept_cloudflare_browser().await?;
+        Ok(CloudflareBrowser::clone(&browser))
     }
 
-    /// Gets a token for a standalone Cloudflare Turnstile widget.
+    /// Clears the Cloudflare challenge on a page you fetched, through your
+    /// session.
     ///
-    /// The whole flow runs inside this call: step 1 names the browser to
-    /// present, step 10 the Turnstile version the widget's page address is
-    /// built from, and steps 4 to 8 work through the widget, loading and
-    /// posting what each names. Step 8 returns the token.
+    /// Prepare the session and the page first:
+    ///
+    /// 1. [`Self::cloudflare_browser`] names the browser to present.
+    /// 2. Build `session` from your own lkrequest client, with the TLS
+    ///    fingerprint of that browser's Chrome version, through your proxy and
+    ///    with redirects off ([`RedirectPolicy::None`]): the flows read some of
+    ///    them themselves.
+    /// 3. Fetch the page through `session`, sending that browser's headers.
+    ///
+    /// A page without a challenge returns [`CloudflareOutcome::NotTriggered`]
+    /// at once. A challenge page runs steps 2 to 9, fetching and posting what
+    /// each step names, then submits the final form back to the page; a JSD
+    /// or precursor challenge loads its script, runs step 11 and posts what it
+    /// returns. Every request goes
+    /// through `session`, so the cookies Cloudflare issues land in it: keep
+    /// using it for the site.
     ///
     /// Every step is a `CloudFlareTaskProxyless` task on the synchronous
-    /// endpoint, so a run costs 4 tasks, or 5 when Cloudflare asks for a
-    /// click. Steps 1 and 10 are asked once per client, clones included, and
-    /// their answers kept for later runs. A step answering
-    /// `Cloudflare_TURNSTILE_VERSION_NOT_SUPPORTED` means the service has
-    /// retired that version: step 10 is asked again and steps 4 to 8 run once
-    /// more on the new one.
-    ///
-    /// Submit the token with the headers of
-    /// [`CloudflareTurnstileToken::browser`].
+    /// endpoint, so a run costs 7 or 8 tasks for a challenge page (step 7
+    /// runs only when Cloudflare asks for a click), or 1 for a JSD challenge.
+    /// A step answering `Cloudflare_UA_NOT_SUPPORTED` means the service has
+    /// retired the browser: the error is returned, and the next
+    /// [`Self::cloudflare_browser`] asks step 1 for a new one. Build a session
+    /// for it, fetch the page again and call this again.
     ///
     /// # Errors
     ///
     /// - [`Error::Cloudflare`] when the flow cannot go on: an unusable
-    ///   `website_url`, a browser step 1 returned without a TLS fingerprint,
-    ///   or a step answer missing what the next step needs.
-    /// - [`Error::CloudflareBrowserRequest`] when a request to Cloudflare
+    ///   `website_url`, a page or a step answer missing what the next step
+    ///   needs, or a submission Cloudflare did not accept.
+    /// - [`Error::CloudflareBrowserRequest`] when a request through `session`
     ///   fails.
     /// - Any error of the API calls, as from
-    ///   [`Self::sync_solve_cloudflare_task_proxyless`].
-    pub async fn solve_cloudflare_turnstile_workflow(
+    ///   [`Self::sync_solve_cloudflare_task_proxyless`]; a retired browser
+    ///   comes back as [`Error::EzError`] with code
+    ///   `Cloudflare_UA_NOT_SUPPORTED`.
+    ///
+    /// [`RedirectPolicy::None`]: lkrequest::RedirectPolicy::None
+    pub async fn solve_cloudflare_challenge(
         &self,
-        turnstile: &CloudflareTurnstile,
-    ) -> Result<CloudflareTurnstileToken> {
-        self.turnstile_workflow_at(turnstile, CHALLENGES_ORIGIN)
-            .await
-    }
-
-    /// The Turnstile workflow with the origin its pages load from, which tests
-    /// point at a local server.
-    async fn turnstile_workflow_at(
-        &self,
-        turnstile: &CloudflareTurnstile,
-        challenges_origin: &str,
-    ) -> Result<CloudflareTurnstileToken> {
-        let site = SiteAddress::parse(&turnstile.website_url, "website_url")?;
-        let identity = self.cloudflare_browser().await?;
-        let browser = Browser::open(
-            CloudflareBrowser::clone(&identity),
-            turnstile.proxy.as_deref(),
-        )?;
-        let version = self.cloudflare_turnstile_version().await?;
-
-        let token = match self
-            .standalone_turnstile(&browser, turnstile, &site, challenges_origin, &version)
-            .await
-        {
-            Err(error) if has_error_code(&error, TURNSTILE_VERSION_NOT_SUPPORTED) => {
-                warn!(
-                    %error,
-                    now_version = %version,
-                    "the service no longer supports the kept Turnstile version; asking step 10 again and retrying the widget once"
-                );
-                let version = self
-                    .cloudflare
-                    .turnstile_version
-                    .replace(&version, self.fetch_turnstile_version())
-                    .await?;
-                self.standalone_turnstile(&browser, turnstile, &site, challenges_origin, &version)
-                    .await?
-            }
-            token => token?,
-        };
-        info!("cloudflare turnstile token issued");
-        Ok(CloudflareTurnstileToken {
-            token,
-            browser: browser.identity().clone(),
-        })
-    }
-
-    /// One run of the challenge workflow, presenting `identity`.
-    async fn challenge_run(
-        &self,
-        challenge: &CloudflareChallenge,
-        site: &SiteAddress,
-        identity: &CloudflareBrowser,
+        session: &Session,
+        website_url: &str,
+        html: &str,
     ) -> Result<CloudflareOutcome> {
-        let browser = Browser::open(identity.clone(), challenge.proxy.as_deref())?;
-        let page = browser
-            .get(site.website_url(), browser.identity().navigation())
-            .await?
-            .text();
-        let clearance = match classify(&page) {
-            PageKind::Plain => {
-                info!("cloudflare did not challenge the target page");
-                return Ok(CloudflareOutcome::NotTriggered);
-            }
-            PageKind::FiveSecond => self.five_second_flow(&browser, site, &page).await?,
-            PageKind::Jsd { is_precursor } => {
-                self.jsd_flow(&browser, site, &page, is_precursor).await?
-            }
+        let site = SiteAddress::parse(website_url, "website_url")?;
+        let kind = classify(html);
+        if kind == PageKind::Plain {
+            info!("cloudflare did not challenge the page");
+            return Ok(CloudflareOutcome::NotTriggered);
+        }
+        let identity = self.kept_cloudflare_browser().await?;
+        let browser = Browser::new(session, &identity);
+        let run = if let PageKind::Jsd { is_precursor } = kind {
+            self.jsd_flow(&browser, &site, html, is_precursor).await
+        } else {
+            self.challenge_page_flow(&browser, &site, html).await
         };
+        if let Err(error) = &run {
+            self.forget_retired_browser(&identity, error).await;
+        }
+        let clearance = run?;
         info!(
             cookies = clearance.cookies.len(),
             "cloudflare challenge passed"
@@ -235,13 +168,148 @@ impl AsyncEzCapSolverClient {
         Ok(CloudflareOutcome::Passed(clearance))
     }
 
+    /// Gets a token for a standalone Cloudflare Turnstile widget, through your
+    /// session.
+    ///
+    /// Build `session` as for [`Self::solve_cloudflare_challenge`].
+    /// Step 10 names the Turnstile version the widget's page address is built
+    /// from, and steps 4 to 8 work through the widget, loading and posting
+    /// what each one names through `session`. Step 8 returns the token. Pass
+    /// an empty `action` or `cdata` when the widget sets none.
+    ///
+    /// Every step is a `CloudFlareTaskProxyless` task on the synchronous
+    /// endpoint, so a run costs 4 tasks, or 5 when Cloudflare asks for a
+    /// click. Steps 1 and 10 are asked once per client, clones included, and
+    /// their answers kept for later runs. A step answering
+    /// `Cloudflare_TURNSTILE_VERSION_NOT_SUPPORTED` means the service has
+    /// retired that version: step 10 is asked again and steps 4 to 8 run once
+    /// more on the new one. When that one is refused too, the error is
+    /// returned and the next run asks step 10 first. A step answering
+    /// `Cloudflare_UA_NOT_SUPPORTED` is returned as it is with
+    /// [`Self::solve_cloudflare_challenge`], and the next
+    /// [`Self::cloudflare_browser`] asks step 1 for a new browser.
+    ///
+    /// Submit the token with the headers of
+    /// [`CloudflareTurnstileToken::browser`].
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Cloudflare`] when the flow cannot go on: an unusable
+    ///   `website_url`, or a step answer missing what the next step needs.
+    /// - [`Error::CloudflareBrowserRequest`] when a request through `session`
+    ///   fails.
+    /// - Any error of the API calls, as from
+    ///   [`Self::sync_solve_cloudflare_task_proxyless`].
+    pub async fn solve_cloudflare_turnstile_challenge(
+        &self,
+        session: &Session,
+        website_url: &str,
+        website_key: &str,
+        action: &str,
+        cdata: &str,
+    ) -> Result<CloudflareTurnstileToken> {
+        let widget = Widget {
+            website_key,
+            action,
+            cdata,
+        };
+        self.turnstile_challenge_at(session, website_url, &widget, CHALLENGES_ORIGIN)
+            .await
+    }
+
+    /// The Turnstile workflow with the origin its pages load from, which tests
+    /// point at a local server.
+    async fn turnstile_challenge_at(
+        &self,
+        session: &Session,
+        website_url: &str,
+        widget: &Widget<'_>,
+        challenges_origin: &str,
+    ) -> Result<CloudflareTurnstileToken> {
+        let site = SiteAddress::parse(website_url, "website_url")?;
+        let identity = self.kept_cloudflare_browser().await?;
+        let browser = Browser::new(session, &identity);
+        let token = self
+            .turnstile_token(&browser, &site, widget, challenges_origin)
+            .await;
+        if let Err(error) = &token {
+            self.forget_retired_browser(&identity, error).await;
+        }
+        let token = token?;
+        info!("cloudflare turnstile token issued");
+        Ok(CloudflareTurnstileToken {
+            token,
+            browser: CloudflareBrowser::clone(&identity),
+        })
+    }
+
+    /// Drops `identity` when `error` reports the service retired it.
+    ///
+    /// The session belongs to the caller, so only the caller can start over
+    /// with a new browser; the next [`Self::cloudflare_browser`] asks step 1
+    /// for one.
+    async fn forget_retired_browser(&self, identity: &Arc<CloudflareBrowser>, error: &Error) {
+        if !has_error_code(error, UA_NOT_SUPPORTED) {
+            return;
+        }
+        self.cloudflare.browser.discard(identity).await;
+        warn!(
+            user_agent = %identity.user_agent,
+            "the service no longer supports the cloudflare browser; the next cloudflare_browser() asks step 1 for a new one"
+        );
+    }
+
+    /// Works through the widget at the kept Turnstile version and returns its
+    /// token.
+    ///
+    /// When a step reports that version retired, step 10 is asked again and
+    /// steps 4 to 8 run once more on the new one, in the same session. A new
+    /// version refused as well is dropped too, so the next run asks step 10
+    /// first.
+    async fn turnstile_token(
+        &self,
+        browser: &Browser<'_>,
+        site: &SiteAddress,
+        widget: &Widget<'_>,
+        challenges_origin: &str,
+    ) -> Result<String> {
+        let version = self.cloudflare_turnstile_version().await?;
+        match self
+            .standalone_turnstile(browser, site, widget, challenges_origin, &version)
+            .await
+        {
+            Err(error) if has_error_code(&error, TURNSTILE_VERSION_NOT_SUPPORTED) => {
+                self.cloudflare.turnstile_version.discard(&version).await;
+                warn!(
+                    now_version = %version,
+                    "the service no longer supports the kept Turnstile version; asking step 10 again and retrying the widget once"
+                );
+            }
+            token => return token,
+        }
+        let version = self.cloudflare_turnstile_version().await?;
+        let token = self
+            .standalone_turnstile(browser, site, widget, challenges_origin, &version)
+            .await;
+        if let Err(error) = &token
+            && has_error_code(error, TURNSTILE_VERSION_NOT_SUPPORTED)
+        {
+            self.cloudflare.turnstile_version.discard(&version).await;
+            warn!(
+                now_version = %version,
+                "the service no longer supports the Turnstile version either; the next run asks step 10 again"
+            );
+        }
+        token
+    }
+
     /// Steps 4 to 8 on a standalone widget whose page is at Turnstile version
     /// `now_version`. Returns the token.
     async fn standalone_turnstile(
         &self,
-        browser: &Browser,
-        turnstile: &CloudflareTurnstile,
+        browser: &Browser<'_>,
         site: &SiteAddress,
+        widget: &Widget<'_>,
         challenges_origin: &str,
         now_version: &str,
     ) -> Result<String> {
@@ -249,7 +317,7 @@ impl AsyncEzCapSolverClient {
             challenges_origin,
             now_version,
             &random_segment(),
-            &turnstile.website_key,
+            widget.website_key,
         );
         self.turnstile_core(
             browser,
@@ -257,8 +325,8 @@ impl AsyncEzCapSolverClient {
                 website_url: site.website_url(),
                 page_url: &page_url,
                 mode: TurnstileMode::Standalone {
-                    action: &turnstile.action,
-                    cdata: &turnstile.cdata,
+                    action: widget.action,
+                    cdata: widget.cdata,
                 },
             },
         )
@@ -266,17 +334,22 @@ impl AsyncEzCapSolverClient {
     }
 
     /// Runs one `CloudFlareTaskProxyless` step and returns its solution.
+    ///
+    /// A failure is logged with the step's number, which the error does not
+    /// carry, and returned.
     async fn cloudflare_step(&self, task: &CloudflareTask) -> Result<CloudflareSolution> {
-        debug!(step = task.step.as_u8(), "running a cloudflare step");
-        Ok(self
+        let step = task.step.as_u8();
+        debug!(step, "running a cloudflare step");
+        let solved = self
             .sync_solve_cloudflare_task_proxyless(task)
-            .await?
-            .solution)
+            .await
+            .inspect_err(|error| warn!(step, %error, "cloudflare step failed"))?;
+        Ok(solved.solution)
     }
 
     /// The browser to present: the one an earlier step 1 of this client or a
     /// clone named, or, the first time, a new one.
-    async fn cloudflare_browser(&self) -> Result<Arc<CloudflareBrowser>> {
+    async fn kept_cloudflare_browser(&self) -> Result<Arc<CloudflareBrowser>> {
         self.cloudflare
             .browser
             .get_or_fetch(self.fetch_cloudflare_browser())
@@ -284,9 +357,6 @@ impl AsyncEzCapSolverClient {
     }
 
     /// Step 1: the browser identity the service supports.
-    ///
-    /// One without a TLS fingerprint fails here, before it is kept: every run
-    /// would stop on it before reaching a step that could report it retired.
     async fn fetch_cloudflare_browser(&self) -> Result<CloudflareBrowser> {
         let answer = self.cloudflare_step(&CloudflareTask::ua_version()).await?;
         let browser = CloudflareBrowser {
@@ -309,7 +379,6 @@ impl AsyncEzCapSolverClient {
                 "sec_ch_ua_platform_version",
             )?,
         };
-        tls_preset(&browser)?;
         info!(
             user_agent = %browser.user_agent,
             "cloudflare step 1 named the browser to present; later runs reuse it"
@@ -342,11 +411,11 @@ impl AsyncEzCapSolverClient {
         Ok(now_version)
     }
 
-    /// The 5-second challenge: steps 2 and 3, the Turnstile the page embeds,
+    /// The challenge page: steps 2 and 3, the Turnstile the page embeds,
     /// then step 9 and the final submission (`solve_normal_challenge`).
-    async fn five_second_flow(
+    async fn challenge_page_flow(
         &self,
-        browser: &Browser,
+        browser: &Browser<'_>,
         site: &SiteAddress,
         page: &str,
     ) -> Result<CloudflareClearance> {
@@ -407,7 +476,7 @@ impl AsyncEzCapSolverClient {
                 TurnstileRun {
                     website_url,
                     page_url: &turn_page_url,
-                    mode: TurnstileMode::FiveSecond {
+                    mode: TurnstileMode::Challenge {
                         main_body: &main_body,
                         first_flow_payload: &first_flow_payload,
                         script_payload: &script_payload,
@@ -468,7 +537,7 @@ impl AsyncEzCapSolverClient {
     /// the submission it returns (`solve_jsd`, `scrawl_jsd_page`).
     async fn jsd_flow(
         &self,
-        browser: &Browser,
+        browser: &Browser<'_>,
         site: &SiteAddress,
         page: &str,
         is_precursor: bool,
@@ -535,10 +604,10 @@ impl AsyncEzCapSolverClient {
         })
     }
 
-    /// Steps 4 to 8 on one Turnstile, shared by the 5-second and standalone
-    /// flows. Returns the `encodePayload` of step 8: the small-array payload
-    /// of a 5-second challenge, or the token of a standalone widget.
-    async fn turnstile_core(&self, browser: &Browser, run: TurnstileRun<'_>) -> Result<String> {
+    /// Steps 4 to 8 on one Turnstile, shared by the challenge and the Turnstile
+    /// challenge flows. Returns the `encodePayload` of step 8: the small-array
+    /// payload of a challenge page, or the token of a standalone widget.
+    async fn turnstile_core(&self, browser: &Browser<'_>, run: TurnstileRun<'_>) -> Result<String> {
         let identity = browser.identity();
         let TurnstileRun {
             website_url,
@@ -555,7 +624,7 @@ impl AsyncEzCapSolverClient {
             .website_url(website_url)
             .first_flow_data_5s_turn_page_url(page_url);
         let task = match mode {
-            TurnstileMode::FiveSecond {
+            TurnstileMode::Challenge {
                 main_body,
                 first_flow_payload,
                 ..
@@ -664,7 +733,7 @@ impl AsyncEzCapSolverClient {
             .turnstile_script_payload(script.payload)
             .big_array_payload(big_array_payload);
         let task = match mode {
-            TurnstileMode::FiveSecond {
+            TurnstileMode::Challenge {
                 first_flow_payload,
                 script_payload,
                 ..
@@ -684,7 +753,7 @@ impl AsyncEzCapSolverClient {
 
 /// `status_<code>` of `status_url`, retrying a failed request once
 /// (`get_status`).
-async fn probe_status(browser: &Browser, url: &str) -> Result<String> {
+async fn probe_status(browser: &Browser<'_>, url: &str) -> Result<String> {
     let headers = || browser.identity().status_probe();
     let reply = match browser.get(url, headers()).await {
         Ok(reply) => reply,
@@ -696,7 +765,7 @@ async fn probe_status(browser: &Browser, url: &str) -> Result<String> {
 /// The probe image as base64, retrying a failed request once (`get_png`).
 ///
 /// An empty body, or one that is not a PNG, ends the run.
-async fn probe_image(browser: &Browser, url: &str, referer: &str) -> Result<String> {
+async fn probe_image(browser: &Browser<'_>, url: &str, referer: &str) -> Result<String> {
     let headers = || browser.identity().image_probe(referer);
     let reply = match browser.get(url, headers()).await {
         Ok(reply) => reply,
@@ -721,7 +790,7 @@ async fn probe_image(browser: &Browser, url: &str, referer: &str) -> Result<Stri
 
 /// The `cf-chl-peek` header of `token_url`, or an empty string when the
 /// request fails or the header is missing (`get_ok_token`).
-async fn probe_token(browser: &Browser, url: &str) -> String {
+async fn probe_token(browser: &Browser<'_>, url: &str) -> String {
     match browser.get(url, browser.identity().token_probe()).await {
         Ok(reply) => reply
             .header("cf-chl-peek")
