@@ -611,10 +611,11 @@ TLS fingerprint matches that browser. All steps share `CloudflareTask` and are
 selected by `step`, which the builder requires:
 
 - A challenge page runs steps 2 to 9, step 7 only when the reply to step 6's
-  payload is at least 12 000 characters long.
-- A standalone Turnstile challenge runs step 10, then steps 4 to 8, and step 8
-  returns the token. Step 4 sends `action` and `cdata` together, an empty
-  string for one the widget does not set.
+  payload is at least 12 000 characters long. Step 8 sends `is_click` to say
+  whether step 7 ran.
+- A standalone Turnstile challenge runs step 10, then steps 4 to 8 the same
+  way, and step 8 returns the token. Step 4 sends `action` and `cdata`
+  together, an empty string for one the widget does not set.
 - A JSD or precursor page takes step 11.
 
 Steps 1 and 10 go stale: run step 1 again when a step fails with the error code

@@ -18,7 +18,7 @@
 //!    builds the big-array payload; post it the same way.
 //! 4. A reply of 12 000 characters or more needs step 7's click payload, whose
 //!    reply then stands in for it.
-//! 5. Step 8 turns the last reply into the token.
+//! 5. Step 8 turns the last reply into the token, told whether step 7 ran.
 //!
 //! A challenge page runs steps 2 to 9 around the same core, and a JSD or
 //! precursor page takes step 11 alone; `CloudflareTask` describes both.
@@ -137,7 +137,8 @@ async fn main() -> anyhow::Result<()> {
 
     // Step 7, only for a long reply: a click payload, whose reply stands in.
     let mut last_reply = BIG_ARRAY_REPLY;
-    if BIG_ARRAY_REPLY.chars().count() >= CLICK_THRESHOLD {
+    let clicked = BIG_ARRAY_REPLY.chars().count() >= CLICK_THRESHOLD;
+    if clicked {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let click_payload = client
             .sync_solve_cloudflare_task_proxyless(
@@ -158,12 +159,13 @@ async fn main() -> anyhow::Result<()> {
         last_reply = CLICK_REPLY;
     }
 
-    // Step 8: the token.
+    // Step 8: the token, from the last reply and whether step 7 ran.
     let token = client
         .sync_solve_cloudflare_task_proxyless(
             &CloudflareTask::builder()
                 .step(CloudflareStep::SMALL_FLOW)
                 .small_flow(last_reply)
+                .is_click(clicked)
                 .turnstile_script_payload(script.payload)
                 .maybe_big_array_payload(big_array.payload)
                 .build(),

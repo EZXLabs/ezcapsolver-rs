@@ -759,6 +759,7 @@ fn cloudflare_task_serializes_every_step_wire_shape() -> Result<(), serde_json::
     let step8_challenge = CloudflareTask::builder()
         .step(CloudflareStep::SMALL_FLOW)
         .small_flow("big-resp")
+        .is_click(false)
         .first_flow_data_5s_payload(json!({"state": "s3"}))
         .script_5s_payload(json!({"state": "s2"}))
         .turnstile_script_payload(json!({"state": "ts-4"}))
@@ -769,6 +770,7 @@ fn cloudflare_task_serializes_every_step_wire_shape() -> Result<(), serde_json::
         json!({
             "step": 8,
             "small_flow": "big-resp",
+            "is_click": false,
             "first_flow_data_5s_payload": {"state": "s3"},
             "script_5s_payload": {"state": "s2"},
             "turnstile_script_payload": {"state": "ts-4"},
@@ -780,6 +782,7 @@ fn cloudflare_task_serializes_every_step_wire_shape() -> Result<(), serde_json::
     let step8_turnstile = CloudflareTask::builder()
         .step(CloudflareStep::SMALL_FLOW)
         .small_flow("big-resp")
+        .is_click(true)
         .turnstile_script_payload(json!({"state": "ts-4"}))
         .big_array_payload(json!({"state": "s6"}))
         .build();
@@ -788,6 +791,7 @@ fn cloudflare_task_serializes_every_step_wire_shape() -> Result<(), serde_json::
         json!({
             "step": 8,
             "small_flow": "big-resp",
+            "is_click": true,
             "turnstile_script_payload": {"state": "ts-4"},
             "big_array_payload": {"state": "s6"}
         })
