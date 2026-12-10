@@ -341,6 +341,7 @@ async fn challenge_site(server: &mut ServerGuard, run: ChallengeRun) -> Vec<Mock
                 8,
                 json!({
                     "small_flow": small_flow,
+                    "is_click": clicks == 1,
                     "first_flow_data_5s_payload": {"s": 3},
                     "script_5s_payload": {"s": 2},
                     "turnstile_script_payload": {"s": 4},

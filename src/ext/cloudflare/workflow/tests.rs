@@ -326,6 +326,7 @@ async fn turnstile_site(server: &mut ServerGuard, scenario: Scenario) -> Vec<Moc
                     "type": "CloudFlareTaskProxyless",
                     "step": 8,
                     "small_flow": "big-array-reply",
+                    "is_click": false,
                     "turnstile_script_payload": {"s": 4},
                     "big_array_payload": {"s": 6}
                 }

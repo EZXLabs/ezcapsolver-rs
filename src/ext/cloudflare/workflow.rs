@@ -699,7 +699,8 @@ impl AsyncEzCapSolverClient {
             )
             .await?
             .text();
-        if reply.chars().count() >= CLICK_THRESHOLD_CHARS {
+        let clicked = reply.chars().count() >= CLICK_THRESHOLD_CHARS;
+        if clicked {
             debug!("the big-array reply asks for a click");
             tokio::time::sleep(CLICK_DELAY).await;
             let click = required(
@@ -730,6 +731,7 @@ impl AsyncEzCapSolverClient {
         let builder = CloudflareTask::builder()
             .step(CloudflareStep::SMALL_FLOW)
             .small_flow(reply)
+            .is_click(clicked)
             .turnstile_script_payload(script.payload)
             .big_array_payload(big_array_payload);
         let task = match mode {
