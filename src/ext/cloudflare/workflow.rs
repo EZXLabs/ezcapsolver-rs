@@ -129,7 +129,8 @@ impl AsyncEzCapSolverClient {
     ///
     /// - [`Error::Cloudflare`] when the flow cannot go on: an unusable
     ///   `website_url`, a page or a step answer missing what the next step
-    ///   needs, or a submission Cloudflare did not accept.
+    ///   needs, a page or script redirect pointing off the site, or a
+    ///   submission Cloudflare did not accept.
     /// - [`Error::CloudflareBrowserRequest`] when a request through `session`
     ///   fails.
     /// - Any error of the API calls, as from
@@ -533,8 +534,9 @@ impl AsyncEzCapSolverClient {
         })
     }
 
-    /// The JSD or precursor challenge: its redirected script, step 11, and
-    /// the submission it returns (`solve_jsd`, `scrawl_jsd_page`).
+    /// The JSD or precursor challenge: its script, which redirects once
+    /// within the site's origin, step 11, and the submission it returns
+    /// (`solve_jsd`, `scrawl_jsd_page`).
     async fn jsd_flow(
         &self,
         browser: &Browser<'_>,
@@ -565,6 +567,14 @@ impl AsyncEzCapSolverClient {
         let script_url = main_js.join(location).map_err(|error| {
             Error::Cloudflare(format!("the {kind} script redirect `{location}`: {error}"))
         })?;
+        // Follow only a redirect that stays on the site's origin: one anywhere
+        // else could aim the session at any host, internal ones included, and
+        // hand what answers to step 11.
+        if script_url.origin() != main_js.origin() {
+            return Err(Error::Cloudflare(format!(
+                "the {kind} script redirects off the site's origin"
+            )));
+        }
         let script = browser
             .get(script_url.as_str(), identity.jsd_script())
             .await?;

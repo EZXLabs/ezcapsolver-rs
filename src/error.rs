@@ -254,8 +254,9 @@ pub enum Error {
     /// A Cloudflare workflow could not be completed.
     ///
     /// The message names the stage that failed: an unusable address, a page or
-    /// a step answer missing what the next step needs, or a submission
-    /// Cloudflare did not accept.
+    /// a step answer missing what the next step needs, a page or script
+    /// redirect pointing off the site, or a submission Cloudflare did not
+    /// accept.
     #[cfg(feature = "cf")]
     #[error("Cloudflare workflow failed: {0}")]
     Cloudflare(String),

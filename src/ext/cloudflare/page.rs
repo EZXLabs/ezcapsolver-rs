@@ -141,7 +141,8 @@ fn required_option<'a>(options: &'a IndexMap<String, Value>, key: &str) -> Resul
 ///
 /// The search starts at `from` inside the whole script rather than in a slice,
 /// so a word boundary at that point sees the text before it, as the reference
-/// flow's `search(script, pos)` does.
+/// flow's `search(script, pos)` does. The literal must be a path on the page's
+/// own origin; see [`is_site_path`].
 fn read_address(pattern: &Regex, script: &str, from: usize, what: &str) -> Result<String> {
     let literal = pattern
         .captures_at(script, from)
@@ -151,7 +152,21 @@ fn read_address(pattern: &Regex, script: &str, from: usize, what: &str) -> Resul
     if address.is_empty() {
         return Err(page_error(&format!("{what} is empty")));
     }
+    if !is_site_path(&address) {
+        return Err(page_error(&format!("{what} is not a path on the site")));
+    }
     Ok(address)
+}
+
+/// Whether a page literal is a path on the page's own origin.
+///
+/// Both literals are appended to the origin as text, so they must start with a
+/// single `/`. Anything else moves the address off the site: `@host` turns the
+/// origin into userinfo, `.suffix` or `suffix` extends its host, and `:port`
+/// changes its port. A leading `//` or `/\` would name another host to any URL
+/// resolver, such as a browser's.
+fn is_site_path(address: &str) -> bool {
+    address.starts_with('/') && !address.starts_with("//") && !address.starts_with("/\\")
 }
 
 /// Escapes every non-ASCII character as `\uXXXX`, UTF-16 surrogate pairs
@@ -330,6 +345,60 @@ mod tests {
             matches!(&result, Err(Error::Cloudflare(message)) if message.contains("token")),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn a_literal_pointing_off_the_site_is_rejected() {
+        let script = "/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=ray123";
+        let history = r"\/?__cf_chl_rt_tk";
+        let cases = [
+            // Appended to the origin, these make it userinfo, extend its host or
+            // change its port.
+            (
+                script,
+                "@127.0.0.1:2379/version",
+                "challenge script address",
+            ),
+            (script, ".attacker.example/x.js", "challenge script address"),
+            (script, "attacker.example/x.js", "challenge script address"),
+            (script, ":8443/x.js", "challenge script address"),
+            // These name another host to a URL resolver.
+            (
+                script,
+                "//attacker.example/x.js",
+                "challenge script address",
+            ),
+            (
+                script,
+                r"/\\attacker.example/x.js",
+                "challenge script address",
+            ),
+            (
+                script,
+                "https://attacker.example/x.js",
+                "challenge script address",
+            ),
+            (
+                history,
+                r"@attacker.example\/?__cf_chl_rt_tk",
+                "history path",
+            ),
+            (
+                history,
+                r"\/\/attacker.example\/?__cf_chl_rt_tk",
+                "history path",
+            ),
+        ];
+        for (old, new, what) in cases {
+            let page = CHALLENGE_PAGE.replace(old, new);
+            assert_ne!(page, CHALLENGE_PAGE, "{new}");
+            let result = parse_challenge_page(&page, "https://example.com");
+            let reason = format!("{what} is not a path on the site");
+            assert!(
+                matches!(&result, Err(Error::Cloudflare(message)) if message.contains(&reason)),
+                "{new}: {result:?}"
+            );
+        }
     }
 
     #[test]
