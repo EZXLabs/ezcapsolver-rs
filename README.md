@@ -161,7 +161,7 @@ async fn run(client: &AsyncEzCapSolverClient, task: &RecaptchaV2Task) -> ezcapso
 
   // The synchronous endpoint, answered in one request
   let solved = client.sync_solve_recaptcha_v2_task_proxyless(task).await?;
-  assert!(solved.task_id.is_none());   // the endpoint assigns none
+  assert!(solved.task_id.is_some());   // the endpoint assigns one too
   Ok(())
 }
 ```
@@ -937,7 +937,7 @@ async fn run(client: &AsyncEzCapSolverClient) -> Result<(), Box<dyn std::error::
       }))
       .await?;
 
-  assert!(solved.task_id.is_none());
+  assert!(solved.task_id.is_some());
   println!("{:?}", solved.solution.as_value());
   Ok(())
 }

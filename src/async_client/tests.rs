@@ -434,7 +434,7 @@ async fn sync_prefixed_method_sends_a_polling_type_to_the_synchronous_endpoint()
     let solved = client.sync_solve_recaptcha_v2_task_proxyless(&task).await?;
 
     assert_eq!(solved.solution.token, "token-value");
-    // This endpoint assigns no task id, so the field has to be None rather than a
+    // The mock sends no task id, so the field has to be None rather than a
     // placeholder empty string.
     assert!(solved.task_id.is_none());
     // Unmodelled fields stay recoverable from raw.
