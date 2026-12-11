@@ -18,7 +18,15 @@
 use std::fmt::{self, Write as _};
 
 use indexmap::IndexMap;
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+
+/// How deeply arrays and objects may nest inside the options object, as in the
+/// Go and JS SDKs.
+///
+/// `json5` reads nested values by recursion and sets no limit of its own: a
+/// hostile page nested deeply enough would overflow the stack, which aborts
+/// the whole process rather than failing the run.
+const MAX_DEPTH: usize = 512;
 
 /// One value of the options object, as Python's `json5` reads it.
 #[derive(Debug)]
@@ -40,13 +48,47 @@ pub(super) enum OptionValue {
 }
 
 impl<'de> Deserialize<'de> for OptionValue {
+    /// Reads a member of the options object, one level inside it.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(OptionVisitor)
+        Nested { depth: 1 }.deserialize(deserializer)
+    }
+}
+
+/// Reads one value `depth` levels inside arrays and objects.
+#[derive(Clone, Copy)]
+struct Nested {
+    /// How many arrays and objects enclose the value.
+    depth: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for Nested {
+    type Value = OptionValue;
+
+    /// Fails past [`MAX_DEPTH`] before `json5` recurses any further.
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<OptionValue, D::Error> {
+        if self.depth > MAX_DEPTH {
+            return Err(de::Error::custom(format!(
+                "nested more than {MAX_DEPTH} levels deep"
+            )));
+        }
+        deserializer.deserialize_any(OptionVisitor { depth: self.depth })
     }
 }
 
 /// Builds an [`OptionValue`] from what `json5` reads.
-struct OptionVisitor;
+struct OptionVisitor {
+    /// How many arrays and objects enclose the value.
+    depth: usize,
+}
+
+impl OptionVisitor {
+    /// The reader of a value inside the array or object this visitor reads.
+    fn inner(&self) -> Nested {
+        Nested {
+            depth: self.depth + 1,
+        }
+    }
+}
 
 impl<'de> Visitor<'de> for OptionVisitor {
     type Value = OptionValue;
@@ -85,7 +127,7 @@ impl<'de> Visitor<'de> for OptionVisitor {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<OptionValue, A::Error> {
         let mut array = Vec::new();
-        while let Some(item) = items.next_element()? {
+        while let Some(item) = items.next_element_seed(self.inner())? {
             array.push(item);
         }
         Ok(OptionValue::Array(array))
@@ -95,7 +137,8 @@ impl<'de> Visitor<'de> for OptionVisitor {
         let mut object = IndexMap::new();
         // A repeated key keeps its first place and takes its last value, as in
         // a Python dict.
-        while let Some((key, value)) = members.next_entry()? {
+        while let Some(key) = members.next_key::<String>()? {
+            let value = members.next_value_seed(self.inner())?;
             object.insert(key, value);
         }
         Ok(OptionValue::Object(object))
@@ -291,6 +334,34 @@ mod tests {
             assert!(
                 matches!(&result, Err(error) if error.contains("out of range for JSON")),
                 "{source}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nesting_past_the_limit_fails_rather_than_overflowing_the_stack() {
+        /// Reads an options object with `depth` arrays nested in a member, on a
+        /// thread with the 2 MiB stack a tokio worker has.
+        fn nested(depth: usize) -> Result<(), String> {
+            let source = format!("{{a: {}{}}}", "[".repeat(depth), "]".repeat(depth));
+            std::thread::Builder::new()
+                .stack_size(2 * 1024 * 1024)
+                .spawn(move || {
+                    json5::from_str::<IndexMap<String, OptionValue>>(&source)
+                        .map(drop)
+                        .map_err(|error| error.to_string())
+                })
+                .expect("spawn the reading thread")
+                .join()
+                .expect("the reading thread returns")
+        }
+
+        assert_eq!(nested(MAX_DEPTH), Ok(()));
+        for depth in [MAX_DEPTH + 1, 100_000] {
+            let result = nested(depth);
+            assert!(
+                matches!(&result, Err(error) if error.contains("nested more than 512 levels deep")),
+                "{depth}: {result:?}"
             );
         }
     }

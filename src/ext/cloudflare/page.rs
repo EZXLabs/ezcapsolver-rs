@@ -337,6 +337,18 @@ mod tests {
     }
 
     #[test]
+    fn an_option_nested_too_deeply_is_rejected() {
+        let depth = 100_000;
+        let nested = format!("cTplC: {}{},", "[".repeat(depth), "]".repeat(depth));
+        let page = CHALLENGE_PAGE.replace("cTplC: 0,", &nested);
+        let result = parse_challenge_page(&page, "https://example.com");
+        assert!(
+            matches!(&result, Err(Error::Cloudflare(message)) if message.contains("nested more than 512 levels deep")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
     fn a_missing_option_is_rejected() {
         let page = CHALLENGE_PAGE.replace("cH: 'ch-value',", "");
         let result = parse_challenge_page(&page, "https://example.com");
