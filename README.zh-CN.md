@@ -160,7 +160,7 @@ async fn run(client: &AsyncEzCapSolverClient, task: &RecaptchaV2Task) -> ezcapso
 
   // 同步端点，一次请求拿结果
   let solved = client.sync_solve_recaptcha_v2_task_proxyless(task).await?;
-  assert!(solved.task_id.is_none());   // 同步端点不分配任务 ID
+  assert!(solved.task_id.is_some());   // 同步端点同样分配任务 ID
   Ok(())
 }
 ```
@@ -921,7 +921,7 @@ async fn run(client: &AsyncEzCapSolverClient) -> Result<(), Box<dyn std::error::
       }))
       .await?;
 
-  assert!(solved.task_id.is_none());
+  assert!(solved.task_id.is_some());
   println!("{:?}", solved.solution.as_value());
   Ok(())
 }

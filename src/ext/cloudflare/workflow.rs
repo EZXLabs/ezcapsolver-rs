@@ -27,6 +27,8 @@ use crate::{
 const CLICK_THRESHOLD_CHARS: usize = 12_000;
 /// Pause before the click step, as the reference flow takes.
 const CLICK_DELAY: Duration = Duration::from_secs(1);
+/// Pause before step 8, the last step of every Turnstile.
+const SMALL_FLOW_DELAY: Duration = Duration::from_millis(2_500);
 /// Text of a challenge page, still there when a submission was not accepted.
 const STILL_CHALLENGED: &str = "Just a moment...";
 /// Error code of a step refusing the browser of step 1, which the service has
@@ -755,6 +757,7 @@ impl AsyncEzCapSolverClient {
                 .build(),
             TurnstileMode::Standalone { .. } => builder.build(),
         };
+        tokio::time::sleep(SMALL_FLOW_DELAY).await;
         required(
             self.cloudflare_step(&task).await?.encode_payload,
             8,

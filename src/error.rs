@@ -10,7 +10,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct EzError {
     /// Optional server request identifier.
     pub request_id: Option<String>,
-    /// Optional task identifier for errors returned after task creation.
+    /// Task identifier, when known: a failed synchronous task carries the one
+    /// the service returned, which depends on the stage it failed at, and
+    /// polling attaches the one it polled.
     pub task_id: Option<String>,
     /// Stable machine-readable error code.
     pub error_code: Option<String>,

@@ -138,8 +138,9 @@ async fn sync_solve_accepts_a_custom_type_without_polling()
     Ok(())
 }
 
-/// The synchronous endpoint assigns and returns a taskId on both the success and
-/// the failure path. Dropping it discards the only handle on a billed task.
+/// The synchronous endpoint returns the taskId it assigned on success, and on
+/// failure when the task got far enough to be given one. Dropping it discards
+/// the only handle on a billed task.
 #[tokio::test]
 async fn sync_solve_keeps_the_identifier_the_service_assigned()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -182,6 +183,50 @@ async fn sync_solve_keeps_the_identifier_the_service_assigned()
     assert_eq!(typed.task_id.as_deref(), Some("sync-task-1"));
     assert_eq!(typed.solution.token, "token-value");
 
+    sync_mock.assert_async().await;
+    Ok(())
+}
+
+/// A worker failure on the synchronous endpoint arrives over HTTP 200 and can
+/// carry the task id; an error raised before the task exists, as in
+/// `sync_solve_preserves_api_error_details`, carries none.
+#[tokio::test]
+async fn sync_solve_keeps_the_identifier_a_failed_task_returns()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let mut server = Server::new_async().await;
+    let sync_mock = server
+        .mock("POST", "/createSyncTask")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({
+                "errorId": 1,
+                "errorCode": "ERROR_CAPTCHA_UNSOLVABLE",
+                "errorDescription": "unsolvable",
+                "requestId": "request-sync",
+                "taskId": "sync-task-1",
+                "status": "error"
+            })
+            .to_string(),
+        )
+        .create_async()
+        .await;
+    let client = test_client(ClientConfig::default(), &server)?;
+
+    let error = client
+        .sync_solve("BrandNewSyncTaskType", &json!({}))
+        .await
+        .err()
+        .ok_or_else(|| std::io::Error::other("expected the task to fail"))?;
+
+    assert_eq!(error.task_id(), Some("sync-task-1"));
+    let Error::EzError(api_error) = error else {
+        return Err(std::io::Error::other("expected a structured API error").into());
+    };
+    assert_eq!(
+        api_error.error_code.as_deref(),
+        Some("ERROR_CAPTCHA_UNSOLVABLE")
+    );
     sync_mock.assert_async().await;
     Ok(())
 }
@@ -389,7 +434,7 @@ async fn sync_prefixed_method_sends_a_polling_type_to_the_synchronous_endpoint()
     let solved = client.sync_solve_recaptcha_v2_task_proxyless(&task).await?;
 
     assert_eq!(solved.solution.token, "token-value");
-    // This endpoint assigns no task id, so the field has to be None rather than a
+    // The mock sends no task id, so the field has to be None rather than a
     // placeholder empty string.
     assert!(solved.task_id.is_none());
     // Unmodelled fields stay recoverable from raw.

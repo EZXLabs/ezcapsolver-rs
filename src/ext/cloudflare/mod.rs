@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 mod address;
 mod browser;
 mod literal;
+mod options;
 mod page;
 mod versions;
 mod workflow;

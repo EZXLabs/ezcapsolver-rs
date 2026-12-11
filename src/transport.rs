@@ -43,6 +43,10 @@ struct ApiEnvelope {
     error_description: Option<String>,
     #[serde(rename = "requestId", default)]
     request_id: Option<String>,
+    /// On a failure, sent only by `/createSyncTask`, and only when the task
+    /// got far enough to be given one.
+    #[serde(rename = "taskId", default)]
+    task_id: Option<String>,
     #[serde(default)]
     errors: std::collections::BTreeMap<String, String>,
 }
@@ -87,7 +91,10 @@ where
         && envelope.error_id != 0
     {
         return Err(EzError {
-            task_id: None,
+            // A failed synchronous task may come back with the id it was given,
+            // depending on the stage it failed at. A failed poll echoes none,
+            // and polling attaches the id it polled.
+            task_id: envelope.task_id.filter(|id| !id.is_empty()),
             error_code: envelope.error_code,
             error_description: envelope.error_description,
             request_id: envelope.request_id,
@@ -275,6 +282,30 @@ mod tests {
             }
         );
         Ok(())
+    }
+
+    #[test]
+    fn keeps_the_task_id_a_failure_carries_unless_it_is_empty() {
+        for (body, want) in [
+            (
+                br#"{"errorId":1,"errorCode":"ERROR_CAPTCHA_UNSOLVABLE","taskId":"sync-1"}"#
+                    .as_slice(),
+                Some("sync-1"),
+            ),
+            (
+                br#"{"errorId":1,"errorCode":"ERROR_CAPTCHA_UNSOLVABLE","taskId":""}"#,
+                None,
+            ),
+            (br#"{"errorId":1,"errorCode":"ERROR_ZERO_BALANCE"}"#, None),
+        ] {
+            let error = parse_api_response::<TestResponse>(200, body).err();
+            assert_eq!(
+                error.as_ref().and_then(Error::task_id),
+                want,
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
     }
 
     #[test]

@@ -8,6 +8,7 @@
 use std::{
     net::TcpListener,
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 use base64::engine::general_purpose::STANDARD;
@@ -369,6 +370,60 @@ async fn a_turnstile_run_returns_the_step_8_token() -> TestResult {
     assert_eq!(token.token, "0.token-value");
     assert_eq!(token.browser.user_agent, user_agent(157));
     assert_all(&mocks).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn step_8_waits_a_second_after_the_big_array_reply() -> TestResult {
+    let mut server = Server::new_async().await;
+    let url = server.url();
+    let served: Arc<Mutex<Vec<(&'static str, Instant)>>> = Arc::default();
+    // Answers with `body`, noting under `name` when it did.
+    let noted = |name: &'static str, body: String| {
+        let served = Arc::clone(&served);
+        move |_: &mockito::Request| {
+            served
+                .lock()
+                .expect("the served log")
+                .push((name, Instant::now()));
+            body.clone().into_bytes()
+        }
+    };
+    // Created before the site, so these answer the big-array post and step 8
+    // in place of its own mocks.
+    let big_array = server
+        .mock("POST", "/flow/2")
+        .match_body("enc-6")
+        .with_body_from_request(noted("big array", "big-array-reply".to_owned()))
+        .create_async()
+        .await;
+    let small_flow = server
+        .mock("POST", "/createSyncTask")
+        .match_body(step(8, json!({})))
+        .with_header("content-type", "application/json")
+        .with_body_from_request(noted(
+            "step 8",
+            json!({"errorId": 0, "status": "ready", "solution": {"encodePayload": "0.token-value"}})
+                .to_string(),
+        ))
+        .create_async()
+        .await;
+    let _site = turnstile_site(&mut server, completing(&url, "b")).await;
+
+    let token = client(&server)?
+        .turnstile_challenge_at(&session(), WEBSITE_URL, &widget(), &url)
+        .await?;
+    assert_eq!(token.token, "0.token-value");
+    big_array.assert_async().await;
+    small_flow.assert_async().await;
+    let served = served.lock().expect("the served log").clone();
+    let names: Vec<_> = served.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["big array", "step 8"]);
+    let gap = served[1].1.duration_since(served[0].1);
+    assert!(
+        gap >= SMALL_FLOW_DELAY,
+        "step 8 was asked {gap:?} after the big-array reply"
+    );
     Ok(())
 }
 
