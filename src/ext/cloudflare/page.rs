@@ -3,14 +3,14 @@
 //! Every rule here follows the reference flow (`cf-demo/CloudFlare.py`), whose
 //! function names the doc comments cite.
 
-use std::{fmt::Write as _, sync::LazyLock};
+use std::sync::LazyLock;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use indexmap::IndexMap;
 use regex::Regex;
-use serde_json::Value;
 
 use super::literal::{JS_STRING, continues_expression, decode_string, object_end, pattern};
+use super::options::{OptionValue, compact};
 use crate::{CloudflareMainBody, Error, Result};
 
 /// Text only a challenge page carries.
@@ -89,11 +89,12 @@ pub(super) fn parse_challenge_page(page: &str, origin: &str) -> Result<Cloudflar
 
     let end = object_end(script)
         .ok_or_else(|| page_error("`window._cf_chl_opt` is not a closed object"))?;
-    let options: IndexMap<String, Value> = json5::from_str(&script[..end]).map_err(|error| {
-        page_error(&format!(
-            "`window._cf_chl_opt` is not a static object: {error}"
-        ))
-    })?;
+    let options: IndexMap<String, OptionValue> =
+        json5::from_str(&script[..end]).map_err(|error| {
+            page_error(&format!(
+                "`window._cf_chl_opt` is not a static object: {error}"
+            ))
+        })?;
     if continues_expression(&script[end..]) {
         return Err(page_error(
             "`window._cf_chl_opt` is part of an expression, not a static object",
@@ -112,13 +113,13 @@ pub(super) fn parse_challenge_page(page: &str, origin: &str) -> Result<Cloudflar
         return Err(page_error("the history path has no `cf_chl_rt_tk` token"));
     }
 
-    let compact = serde_json::to_string(&options).map_err(|error| {
+    let json = compact(&options).map_err(|error| {
         page_error(&format!(
             "`window._cf_chl_opt` cannot be re-encoded: {error}"
         ))
     })?;
     Ok(CloudflareMainBody {
-        payload: STANDARD.encode(escape_non_ascii(&compact)),
+        payload: STANDARD.encode(json),
         url,
         c_h: required_option(&options, "cH")?.to_owned(),
         c_upmd_tk: required_option(&options, "cUPMDTk")?.to_owned(),
@@ -127,9 +128,9 @@ pub(super) fn parse_challenge_page(page: &str, origin: &str) -> Result<Cloudflar
 }
 
 /// The value of an option the page must carry as a non-empty string.
-fn required_option<'a>(options: &'a IndexMap<String, Value>, key: &str) -> Result<&'a str> {
+fn required_option<'a>(options: &'a IndexMap<String, OptionValue>, key: &str) -> Result<&'a str> {
     match options.get(key) {
-        Some(Value::String(value)) if !value.is_empty() => Ok(value),
+        Some(OptionValue::String(value)) if !value.is_empty() => Ok(value),
         _ => Err(page_error(&format!(
             "option `{key}` is missing or is not a non-empty string"
         ))),
@@ -167,28 +168,6 @@ fn read_address(pattern: &Regex, script: &str, from: usize, what: &str) -> Resul
 /// resolver, such as a browser's.
 fn is_site_path(address: &str) -> bool {
     address.starts_with('/') && !address.starts_with("//") && !address.starts_with("/\\")
-}
-
-/// Escapes every non-ASCII character as `\uXXXX`, UTF-16 surrogate pairs
-/// included, matching Python's `json.dumps` with its default
-/// `ensure_ascii=True`.
-///
-/// The input is JSON text, where a non-ASCII character can only stand inside a
-/// string, so the escape is always valid there.
-fn escape_non_ascii(json: &str) -> String {
-    let mut escaped = String::with_capacity(json.len());
-    for character in json.chars() {
-        if character.is_ascii() {
-            escaped.push(character);
-            continue;
-        }
-        let mut units = [0_u16; 2];
-        for unit in character.encode_utf16(&mut units) {
-            // Writing to a String cannot fail.
-            let _ = write!(escaped, "\\u{unit:04x}");
-        }
-    }
-    escaped
 }
 
 /// The parameters of a JSD or precursor page, from `window.__CF$cv$params`.
@@ -314,6 +293,30 @@ mod tests {
         assert!(json.contains(&escaped), "{json}");
         assert!(!json.contains('ü'), "{json}");
         Ok(())
+    }
+
+    #[test]
+    fn a_nested_option_keeps_its_source_order() -> Result<()> {
+        let page = CHALLENGE_PAGE.replace("cTplC: 0,", "cTplC: 0,cRq: {ru: 'a', ra: 'b', c: 0},");
+        let main_body = parse_challenge_page(&page, "https://example.com")?;
+        let json = payload_json(&main_body.payload);
+        assert!(
+            json.contains(r#""cTplC":0,"cRq":{"ru":"a","ra":"b","c":0},"fa""#),
+            "{json}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_option_json_cannot_hold_is_rejected() {
+        for number in ["NaN", "Infinity", "-Infinity", "1e999"] {
+            let page = CHALLENGE_PAGE.replace("cTplC: 0", &format!("cTplC: {number}"));
+            let result = parse_challenge_page(&page, "https://example.com");
+            assert!(
+                matches!(&result, Err(Error::Cloudflare(message)) if message.contains("cannot be re-encoded")),
+                "{number}: {result:?}"
+            );
+        }
     }
 
     #[test]
