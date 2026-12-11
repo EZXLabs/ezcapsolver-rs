@@ -45,6 +45,8 @@ impl CloudflareStep {
     pub const CLICK_PAYLOAD: Self = Self(7);
     /// Step 8: build the small-array payload (challenge flow) or extract the
     /// final Turnstile token (Turnstile challenge flow).
+    ///
+    /// Tell it whether step 7 ran with [`CloudflareTask::is_click`].
     pub const SMALL_FLOW: Self = Self(8);
     /// Step 9: build the final form-encoded submission body for the challenge
     /// flow.
@@ -252,6 +254,10 @@ pub struct CloudflareTask {
     /// Raw response body from the big-array request, or the click request when step 7 ran (step 8).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub small_flow: Option<String>,
+    /// Whether step 7 ran, that is whether [`Self::small_flow`] is the reply
+    /// to the click payload (step 8).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_click: Option<bool>,
     /// Raw response body from posting the step-8 small-array payload to `first_flow_url` (step 9).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub small_array_response: Option<String>,

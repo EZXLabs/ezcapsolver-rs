@@ -341,6 +341,7 @@ async fn challenge_site(server: &mut ServerGuard, run: ChallengeRun) -> Vec<Mock
                 8,
                 json!({
                     "small_flow": small_flow,
+                    "is_click": clicks == 1,
                     "first_flow_data_5s_payload": {"s": 3},
                     "script_5s_payload": {"s": 2},
                     "turnstile_script_payload": {"s": 4},
@@ -531,6 +532,129 @@ async fn a_jsd_page_is_cleared() -> TestResult {
     assert_eq!(
         session.get_cookies(&website_url(&server)),
         vec![("cf_clearance".to_owned(), "clear-jsd".to_owned())]
+    );
+    assert_all(&mocks).await;
+    Ok(())
+}
+
+/// `path` on the local server, under a host name other than the one the site
+/// uses: another origin, yet a request there still reaches the server.
+fn elsewhere(server: &ServerGuard, path: &str) -> String {
+    format!("localhost:{}{path}", server.socket_address().port())
+}
+
+/// A mock that fails the test if anything requests `/internal`.
+async fn untouched_internal(server: &mut ServerGuard) -> Mock {
+    server
+        .mock("GET", "/internal")
+        .expect(0)
+        .create_async()
+        .await
+}
+
+#[tokio::test]
+async fn a_challenge_page_aiming_its_script_off_the_site_sends_nothing() -> TestResult {
+    let mut server = Server::new_async().await;
+    let mocks = vec![
+        answer(&mut server, step(1, json!({})), identity(157), 1).await,
+        untouched_internal(&mut server).await,
+        answer(&mut server, step(2, json!({})), json!({}), 0).await,
+    ];
+    // Appended to the origin as text, this would make it userinfo.
+    let literal = format!("@{}", elsewhere(&server, "/internal"));
+    let page = CHALLENGE_PAGE.replace(&format!("{CHALLENGE_SCRIPT_PATH}?ray=ray123"), &literal);
+
+    let result = client(&server)?
+        .solve_cloudflare_challenge(&session(), &website_url(&server), &page)
+        .await;
+    assert!(
+        matches!(&result, Err(Error::Cloudflare(message)) if message.contains("challenge script address is not a path")),
+        "{result:?}"
+    );
+    assert_all(&mocks).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_jsd_script_redirect_off_the_site_is_not_followed() -> TestResult {
+    let mut server = Server::new_async().await;
+    let url = server.url();
+    let internal = elsewhere(&server, "/internal");
+    let port = server.socket_address().port();
+    let locations = [
+        format!("http://{internal}"),
+        format!("//{internal}"),
+        format!("/\\{internal}"),
+        format!("{url}@{internal}"),
+        format!("https://127.0.0.1:{port}/internal"),
+        format!("http://127.0.0.1:{}/internal", port.wrapping_add(1)),
+    ];
+    let session = session();
+    for location in locations {
+        let mocks = vec![
+            server
+                .mock("GET", "/cdn-cgi/challenge-platform/scripts/jsd/main.js")
+                .match_query(Matcher::UrlEncoded("ray".to_owned(), "ray9".to_owned()))
+                .with_status(302)
+                .with_header("location", &location)
+                .create_async()
+                .await,
+            answer(&mut server, step(1, json!({})), identity(157), 1).await,
+            untouched_internal(&mut server).await,
+            answer(&mut server, step(11, json!({})), json!({}), 0).await,
+        ];
+
+        let result = client(&server)?
+            .solve_cloudflare_challenge(&session, &website_url(&server), JSD_PAGE)
+            .await;
+        assert!(
+            matches!(&result, Err(Error::Cloudflare(message)) if message.contains("redirects off the site's origin")),
+            "{location}: {result:?}"
+        );
+        assert_all(&mocks).await;
+        server.reset();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_absolute_jsd_redirect_on_the_site_is_followed() -> TestResult {
+    let mut server = Server::new_async().await;
+    let url = server.url();
+    let mocks = vec![
+        server
+            .mock("GET", "/cdn-cgi/challenge-platform/scripts/jsd/main.js")
+            .match_query(Matcher::UrlEncoded("ray".to_owned(), "ray9".to_owned()))
+            .with_status(302)
+            .with_header(
+                "location",
+                &format!("{url}/cdn-cgi/challenge-platform/h/b/scripts/jsd/abc/main.js"),
+            )
+            .create_async()
+            .await,
+        server
+            .mock(
+                "GET",
+                "/cdn-cgi/challenge-platform/h/b/scripts/jsd/abc/main.js",
+            )
+            .with_body("jsd-script")
+            .create_async()
+            .await,
+        answer(&mut server, step(1, json!({})), identity(157), 1).await,
+        answer(&mut server, step(11, json!({})), jsd_submission(&url), 1).await,
+        server
+            .mock("POST", JSD_SUBMIT_PATH)
+            .match_body("jsd-payload")
+            .create_async()
+            .await,
+    ];
+
+    let outcome = client(&server)?
+        .solve_cloudflare_challenge(&session(), &website_url(&server), JSD_PAGE)
+        .await?;
+    assert!(
+        matches!(outcome, CloudflareOutcome::Passed(_)),
+        "{outcome:?}"
     );
     assert_all(&mocks).await;
     Ok(())
