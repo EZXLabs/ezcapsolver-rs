@@ -73,12 +73,14 @@ pub(super) fn object_end(source: &str) -> Option<usize> {
 
 /// The index of the quote that closes the string literal opened at `start`.
 ///
-/// A backslash escapes whatever follows it. A raw line break ends the search,
-/// since a JavaScript string cannot hold one.
+/// A backslash escapes whatever follows it, and a CRLF as a whole: that is a
+/// line continuation, which the decoder drops. A raw line break ends the
+/// search, since a JavaScript string cannot hold one.
 fn closing_quote(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
     let mut index = start + 1;
     while let Some(&byte) = bytes.get(index) {
         match byte {
+            b'\\' if bytes[index + 1..].starts_with(b"\r\n") => index += 3,
             b'\\' => index += 2,
             b'\n' | b'\r' => return None,
             byte if byte == quote => return Some(index),
@@ -134,6 +136,22 @@ mod tests {
             object_end(source).map(|end| &source[..end]),
             Some(r"{a: 'it\'s }'}")
         );
+    }
+
+    #[test]
+    fn object_end_skips_a_line_continuation() {
+        // A backslash continues a string over any line break, CRLF included,
+        // while a raw one still ends it.
+        for line_break in ["\n", "\r", "\r\n"] {
+            let source = format!("{{a: 'x\\{line_break}}}'}} tail");
+            let end = object_end(&source);
+            assert_eq!(
+                end.map(|end| &source[..end]),
+                Some(source.trim_end_matches(" tail")),
+                "{line_break:?}"
+            );
+        }
+        assert_eq!(object_end("{a: 'x\r\n'}"), None);
     }
 
     #[test]

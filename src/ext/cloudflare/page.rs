@@ -296,6 +296,23 @@ mod tests {
     }
 
     #[test]
+    fn an_option_continued_over_a_line_break_parses() -> Result<()> {
+        // The continuation is dropped from the value, as the reference flow's
+        // json5 drops it, whatever line break it continues over.
+        for line_break in ["\n", "\r", "\r\n"] {
+            let page =
+                CHALLENGE_PAGE.replace("md: 'md-value'", &format!("md: 'md-\\{line_break}value'"));
+            let main_body = parse_challenge_page(&page, "https://example.com")?;
+            assert_eq!(
+                payload_json(&main_body.payload),
+                OPTIONS_JSON,
+                "{line_break:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_nested_option_keeps_its_source_order() -> Result<()> {
         let page = CHALLENGE_PAGE.replace("cTplC: 0,", "cTplC: 0,cRq: {ru: 'a', ra: 'b', c: 0},");
         let main_body = parse_challenge_page(&page, "https://example.com")?;
