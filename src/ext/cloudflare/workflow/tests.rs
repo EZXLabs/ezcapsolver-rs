@@ -8,7 +8,7 @@
 use std::{
     net::TcpListener,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use base64::engine::general_purpose::STANDARD;
@@ -373,56 +373,141 @@ async fn a_turnstile_run_returns_the_step_8_token() -> TestResult {
     Ok(())
 }
 
+/// Notes when the big-array post and step 8 arrive.
+///
+/// Its mocks are created before the site's, so they answer those two requests
+/// in place of the site's own.
+struct Step8Timing {
+    /// Each noted request, with when it arrived.
+    served: Arc<Mutex<Vec<(&'static str, Instant)>>>,
+    /// The big-array post, and step 8 carrying at least the given fields.
+    mocks: [Mock; 2],
+}
+
+impl Step8Timing {
+    /// Starts noting; step 8 matches only when it carries `step_8`.
+    async fn start(server: &mut ServerGuard, step_8: Value) -> Self {
+        let served: Arc<Mutex<Vec<(&'static str, Instant)>>> = Arc::default();
+        // Answers with `body`, noting under `name` when it did.
+        let noted = |name: &'static str, body: String| {
+            let served = Arc::clone(&served);
+            move |_: &mockito::Request| {
+                served
+                    .lock()
+                    .expect("the served log")
+                    .push((name, Instant::now()));
+                body.clone().into_bytes()
+            }
+        };
+        let big_array = server
+            .mock("POST", "/flow/2")
+            .match_body("enc-6")
+            .with_body_from_request(noted("big array", "big-array-reply".to_owned()))
+            .create_async()
+            .await;
+        let small_flow = server
+            .mock("POST", "/createSyncTask")
+            .match_body(step(8, step_8))
+            .with_header("content-type", "application/json")
+            .with_body_from_request(noted(
+                "step 8",
+                json!({"errorId": 0, "status": "ready", "solution": {"encodePayload": "0.token-value"}})
+                    .to_string(),
+            ))
+            .create_async()
+            .await;
+        Self {
+            served,
+            mocks: [big_array, small_flow],
+        }
+    }
+
+    /// How long after the big-array reply step 8 was asked, once both came,
+    /// in that order.
+    async fn gap(&self) -> Duration {
+        assert_all(&self.mocks).await;
+        let served = self.served.lock().expect("the served log").clone();
+        let names: Vec<_> = served.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["big array", "step 8"]);
+        served[1].1.duration_since(served[0].1)
+    }
+}
+
 #[tokio::test]
-async fn step_8_waits_a_second_after_the_big_array_reply() -> TestResult {
+async fn a_challenge_page_waits_before_step_8() -> TestResult {
     let mut server = Server::new_async().await;
     let url = server.url();
-    let served: Arc<Mutex<Vec<(&'static str, Instant)>>> = Arc::default();
-    // Answers with `body`, noting under `name` when it did.
-    let noted = |name: &'static str, body: String| {
-        let served = Arc::clone(&served);
-        move |_: &mockito::Request| {
-            served
-                .lock()
-                .expect("the served log")
-                .push((name, Instant::now()));
-            body.clone().into_bytes()
-        }
-    };
-    // Created before the site, so these answer the big-array post and step 8
-    // in place of its own mocks.
-    let big_array = server
-        .mock("POST", "/flow/2")
-        .match_body("enc-6")
-        .with_body_from_request(noted("big array", "big-array-reply".to_owned()))
-        .create_async()
-        .await;
-    let small_flow = server
-        .mock("POST", "/createSyncTask")
-        .match_body(step(8, json!({})))
-        .with_header("content-type", "application/json")
-        .with_body_from_request(noted(
-            "step 8",
-            json!({"errorId": 0, "status": "ready", "solution": {"encodePayload": "0.token-value"}})
-                .to_string(),
-        ))
-        .create_async()
-        .await;
+    let first_flow_payload = json!({"s": 3});
+    let script_payload = json!({"s": 2});
+    // A challenge page's steps 4 and 8 carry its payloads. Created before the
+    // site, so they answer in place of the standalone widget's.
+    let _script = answer(
+        &mut server,
+        step(4, json!({"first_flow_data_5s_payload": first_flow_payload})),
+        json!({
+            "payload": {"s": 4},
+            "second_flow_url": format!("{url}/flow/2"),
+            "TurnstilecH": "ts-ch",
+            "encodePayload": "enc-4"
+        }),
+        1,
+    )
+    .await;
+    let timing = Step8Timing::start(
+        &mut server,
+        json!({
+            "first_flow_data_5s_payload": first_flow_payload,
+            "script_5s_payload": script_payload
+        }),
+    )
+    .await;
+    let _site = turnstile_site(&mut server, completing(&url, "b")).await;
+
+    let client = client(&server)?;
+    let identity = client.cloudflare_browser().await?;
+    let session = session();
+    let main_body = CloudflareMainBody::default();
+    let page_url = format!(
+        "{url}/cdn-cgi/challenge-platform/h/b/turnstile/f/av0/rch/abc12/0x4AAA/light/fbE/new/normal"
+    );
+    client
+        .turnstile_core(
+            &Browser::new(&session, &identity),
+            TurnstileRun {
+                website_url: WEBSITE_URL,
+                page_url: &page_url,
+                mode: TurnstileMode::Challenge {
+                    main_body: &main_body,
+                    first_flow_payload: &first_flow_payload,
+                    script_payload: &script_payload,
+                },
+            },
+        )
+        .await?;
+
+    let gap = timing.gap().await;
+    assert!(
+        gap >= SMALL_FLOW_DELAY,
+        "step 8 was asked {gap:?} after the big-array reply, want at least {SMALL_FLOW_DELAY:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_standalone_turnstile_goes_straight_to_step_8() -> TestResult {
+    let mut server = Server::new_async().await;
+    let url = server.url();
+    let timing = Step8Timing::start(&mut server, json!({})).await;
     let _site = turnstile_site(&mut server, completing(&url, "b")).await;
 
     let token = client(&server)?
         .turnstile_challenge_at(&session(), WEBSITE_URL, &widget(), &url)
         .await?;
     assert_eq!(token.token, "0.token-value");
-    big_array.assert_async().await;
-    small_flow.assert_async().await;
-    let served = served.lock().expect("the served log").clone();
-    let names: Vec<_> = served.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names, ["big array", "step 8"]);
-    let gap = served[1].1.duration_since(served[0].1);
+    let gap = timing.gap().await;
     assert!(
-        gap >= SMALL_FLOW_DELAY,
-        "step 8 was asked {gap:?} after the big-array reply"
+        gap < SMALL_FLOW_DELAY,
+        "step 8 was asked {gap:?} after the big-array reply, want no pause"
     );
     Ok(())
 }
