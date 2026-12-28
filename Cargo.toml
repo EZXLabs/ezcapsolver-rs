@@ -42,6 +42,11 @@ url = { version = "2", optional = true }
 # behind `cf`.
 json5 = { version = "1.3", optional = true }
 indexmap = { version = "2", features = ["serde"], optional = true }
+# Encoding a non-ASCII host of a Cloudflare page address, and reading a final
+# Cloudflare response that is still zstd, behind `cf`. lkrequest and url
+# already build both.
+idna = { version = "1", optional = true }
+zstd = { version = "0.13", optional = true }
 
 [dev-dependencies]
 mockito = "1"
@@ -60,7 +65,7 @@ dd = ["async", "dep:lkrequest", "dep:base64", "dep:md-5", "dep:regex", "dep:url"
 # Extension: the Cloudflare challenge and Turnstile workflows in `ext`,
 # browser-side requests through a Chrome TLS fingerprint plus the
 # CloudFlareTaskProxyless steps.
-cf = ["async", "tokio/sync", "dep:lkrequest", "dep:base64", "dep:regex", "dep:url", "dep:json5", "dep:indexmap"]
+cf = ["async", "tokio/sync", "dep:lkrequest", "dep:base64", "dep:regex", "dep:json5", "dep:indexmap", "dep:idna", "dep:zstd"]
 
 [[example]]
 name = "datadome_challenge"
