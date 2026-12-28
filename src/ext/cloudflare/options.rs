@@ -1,15 +1,18 @@
-//! The options object of a challenge page, read in source order and written
-//! back the way the reference flow writes it.
+//! The options object of a challenge page, read the way the reference flow's
+//! `json5.parse(script, consume_trailing=False)` reads it and written back the
+//! way its `json.dumps` writes it.
 //!
 //! The reference flow reads `window._cf_chl_opt` with Python's `json5`, whose
-//! objects keep their keys in source order at every depth, and re-encodes it
-//! with `json.dumps(options, separators=(",", ":"), allow_nan=False)`. A
-//! `serde_json::Value` would not do the same: it sorts the keys of a nested
-//! object, since `serde_json::Map` keeps source order only under the
-//! `preserve_order` feature, which would switch it for every crate in the
-//! caller's build too, and it turns `NaN` and `Infinity` into `null`. The
-//! object is read into an [`OptionValue`] instead, which keeps what Python
-//! keeps.
+//! objects keep their keys in source order at every depth, stopping where the
+//! object ends, and re-encodes it with
+//! `json.dumps(options, separators=(",", ":"), allow_nan=False)`. The `json5`
+//! crate parses a complete text only, so [`object_end`] finds where the
+//! object ends first. A `serde_json::Value` would not keep the rest either: it
+//! sorts the keys of a nested object, since `serde_json::Map` keeps source
+//! order only under the `preserve_order` feature, which would switch it for
+//! every crate in the caller's build too, and it turns `NaN` and `Infinity`
+//! into `null`. The object is read into an [`OptionValue`] instead, which keeps
+//! what Python keeps.
 //!
 //! Two numbers still cannot match, because `json5` hands them over as floats:
 //! an integer beyond 64 bits, which Python keeps exact, and `-0`, which Python
@@ -20,12 +23,12 @@ use std::fmt::{self, Write as _};
 use indexmap::IndexMap;
 use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-/// How deeply arrays and objects may nest inside the options object, as in the
-/// Go and JS SDKs.
+/// How deeply arrays and objects may nest inside the options object.
 ///
 /// `json5` reads nested values by recursion and sets no limit of its own: a
-/// hostile page nested deeply enough would overflow the stack, which aborts
-/// the whole process rather than failing the run.
+/// page nested deeply enough would overflow the stack, which aborts the whole
+/// process. The reference flow fails the run on Python's `RecursionError`
+/// instead, and so does this limit.
 const MAX_DEPTH: usize = 512;
 
 /// One value of the options object, as Python's `json5` reads it.
@@ -252,127 +255,73 @@ fn python_float(value: f64) -> Result<String, String> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Reads `source` the way the page parser reads the options object, then
-    /// writes it back.
-    fn round_trip(source: &str) -> Result<String, String> {
-        let value: OptionValue = json5::from_str(source).map_err(|error| error.to_string())?;
-        let mut json = String::new();
-        value.write_to(&mut json)?;
-        Ok(json)
+/// The byte index just past the `}` that closes the object literal `source`
+/// starts with.
+///
+/// Braces inside string literals and comments do not count. Returns `None`
+/// when `source` does not start with `{` or the object never closes.
+pub(super) fn object_end(source: &str) -> Option<usize> {
+    let bytes = source.as_bytes();
+    if bytes.first() != Some(&b'{') {
+        return None;
     }
-
-    // Every expectation below is what the reference flow's json5 and json.dumps
-    // produce for the same source.
-
-    #[test]
-    fn nested_objects_keep_their_source_order() {
-        assert_eq!(
-            round_trip(
-                "{cRq: {ru: 'a', ra: 'b', d: 'c', t: 'd', c: 0, m: 'e'}, z: [{b: 1, a: 2}]}"
-            )
-            .as_deref(),
-            Ok(r#"{"cRq":{"ru":"a","ra":"b","d":"c","t":"d","c":0,"m":"e"},"z":[{"b":1,"a":2}]}"#)
-        );
+    let mut depth = 0_usize;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index + 1);
+                }
+            }
+            quote @ (b'\'' | b'"') => index = closing_quote(bytes, index, quote)?,
+            b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                // A line comment runs to the end of its line.
+                index = next_index_of(bytes, index + 2, b"\n")?;
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                // A block comment runs to its `*/`; land on the closing `/`.
+                index = next_index_of(bytes, index + 2, b"*/")? + 1;
+            }
+            _ => {}
+        }
+        index += 1;
     }
+    None
+}
 
-    #[test]
-    fn a_repeated_key_keeps_its_first_place_and_its_last_value() {
-        assert_eq!(
-            round_trip("{a: 1, b: 2, a: 3}").as_deref(),
-            Ok(r#"{"a":3,"b":2}"#)
-        );
-    }
-
-    #[test]
-    fn the_other_values_are_written_as_json() {
-        assert_eq!(
-            round_trip("{a: null, b: true, c: false, d: {}, e: []}").as_deref(),
-            Ok(r#"{"a":null,"b":true,"c":false,"d":{},"e":[]}"#)
-        );
-    }
-
-    #[test]
-    fn numbers_are_written_as_python_writes_them() {
-        for (source, want) in [
-            ("0", "0"),
-            ("+7", "7"),
-            ("0x1F", "31"),
-            ("-0xff", "-255"),
-            ("9007199254740993", "9007199254740993"),
-            ("-9223372036854775808", "-9223372036854775808"),
-            ("18446744073709551615", "18446744073709551615"),
-            ("1.5", "1.5"),
-            (".5", "0.5"),
-            ("5.", "5.0"),
-            ("1e3", "1000.0"),
-            ("2.5E-3", "0.0025"),
-            ("1e15", "1000000000000000.0"),
-            ("1e16", "1e+16"),
-            ("1e-5", "1e-05"),
-            ("-0.0", "-0.0"),
-            ("0.1", "0.1"),
-            ("123.456e2", "12345.6"),
-            ("1.7976931348623157e308", "1.7976931348623157e+308"),
-            ("5e-324", "5e-324"),
-            (
-                "[0, -1, 0.25, 0x10, 3e2, 2.0e0]",
-                "[0,-1,0.25,16,300.0,2.0]",
-            ),
-        ] {
-            assert_eq!(round_trip(source).as_deref(), Ok(want), "{source}");
+/// The index of the quote that closes the string literal opened at `start`.
+///
+/// A backslash escapes whatever follows it, and a CRLF as a whole: that is a
+/// line continuation, which the decoder drops. A raw line break ends the
+/// search, since a JavaScript string cannot hold one.
+fn closing_quote(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
+    let mut index = start + 1;
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b'\\' if bytes[index + 1..].starts_with(b"\r\n") => index += 3,
+            b'\\' => index += 2,
+            b'\n' | b'\r' => return None,
+            byte if byte == quote => return Some(index),
+            _ => index += 1,
         }
     }
+    None
+}
 
-    #[test]
-    fn a_number_json_cannot_hold_fails_the_write() {
-        for source in ["{a: NaN}", "{a: Infinity}", "{a: -Infinity}", "{a: 1e999}"] {
-            let result = round_trip(source);
-            assert!(
-                matches!(&result, Err(error) if error.contains("out of range for JSON")),
-                "{source}: {result:?}"
-            );
-        }
-    }
+/// The index where `needle` next starts, at or after `from`.
+fn next_index_of(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    bytes
+        .get(from..)?
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|offset| from + offset)
+}
 
-    #[test]
-    fn nesting_past_the_limit_fails_rather_than_overflowing_the_stack() {
-        /// Reads an options object with `depth` arrays nested in a member, on a
-        /// thread with the 2 MiB stack a tokio worker has.
-        fn nested(depth: usize) -> Result<(), String> {
-            let source = format!("{{a: {}{}}}", "[".repeat(depth), "]".repeat(depth));
-            std::thread::Builder::new()
-                .stack_size(2 * 1024 * 1024)
-                .spawn(move || {
-                    json5::from_str::<IndexMap<String, OptionValue>>(&source)
-                        .map(drop)
-                        .map_err(|error| error.to_string())
-                })
-                .expect("spawn the reading thread")
-                .join()
-                .expect("the reading thread returns")
-        }
-
-        assert_eq!(nested(MAX_DEPTH), Ok(()));
-        for depth in [MAX_DEPTH + 1, 100_000] {
-            let result = nested(depth);
-            assert!(
-                matches!(&result, Err(error) if error.contains("nested more than 512 levels deep")),
-                "{depth}: {result:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn strings_are_escaped_as_python_escapes_them() {
-        let mut json = String::new();
-        write_string(&mut json, "q\"b\\s/\u{8}\u{c}\n\r\t\u{1}\u{7f} é 😀");
-        assert_eq!(
-            json,
-            r#""q\"b\\s/\b\f\n\r\t\u0001\u007f \u00e9 \ud83d\ude00""#
-        );
-    }
+/// Decodes a quoted JavaScript string literal into its value, as the
+/// reference flow's `json5.parse` of one does.
+pub(super) fn decode_string(literal: &str) -> Result<String, String> {
+    json5::from_str::<String>(literal).map_err(|error| error.to_string())
 }

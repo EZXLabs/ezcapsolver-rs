@@ -256,9 +256,8 @@ pub enum Error {
     /// A Cloudflare workflow could not be completed.
     ///
     /// The message names the stage that failed: an unusable address, a page or
-    /// a step answer missing what the next step needs, a page or script
-    /// redirect pointing off the site, or a submission Cloudflare did not
-    /// accept.
+    /// a step answer missing what the next step needs, or a submission
+    /// Cloudflare did not accept.
     #[cfg(feature = "cf")]
     #[error("Cloudflare workflow failed: {0}")]
     Cloudflare(String),
@@ -267,7 +266,8 @@ pub enum Error {
     ///
     /// These requests go through the caller's session to the protected site
     /// and to Cloudflare, not to the EzCaptchaSolver API. The message names the
-    /// request, and the lkrequest error is chained as its source.
+    /// request, and the lkrequest error is chained as its source; a response
+    /// with the status 0, which reports a failed proxy, has none.
     #[cfg(feature = "cf")]
     #[error("Cloudflare browser request failed: {0}")]
     CloudflareBrowserRequest(#[source] Box<dyn std::error::Error + Send + Sync>),

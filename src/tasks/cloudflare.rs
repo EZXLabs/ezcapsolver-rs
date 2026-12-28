@@ -28,6 +28,9 @@ impl CloudflareStep {
     pub const FIRST_SCRIPT: Self = Self(2);
     /// Step 3: parse the challenge first flow response and obtain the
     /// Turnstile frame URL.
+    ///
+    /// An empty `turnPageUrl` means the page embeds no Turnstile: go straight
+    /// to step 8.
     pub const FIRST_FLOW: Self = Self(3);
     /// Step 4: parse the Turnstile page and generate its first flow payload
     /// (shared by the challenge and Turnstile challenge flows).
@@ -39,14 +42,16 @@ impl CloudflareStep {
     /// Step 7: build the follow-up click payload when the big-array response
     /// requires interaction.
     ///
-    /// Run it when that response is at least 12 000 characters long, waiting a
-    /// second first, and send the reply to its payload on to step 8 in place of
-    /// the big-array one. A shorter response goes straight to step 8.
+    /// Run it when that response is at least 12 000 characters long, waiting
+    /// about a second first, and send the reply to its payload on to step 8 in
+    /// place of the big-array one. A shorter response goes straight to step 8.
     pub const CLICK_PAYLOAD: Self = Self(7);
     /// Step 8: build the small-array payload (challenge flow) or extract the
     /// final Turnstile token (Turnstile challenge flow).
     ///
-    /// Tell it whether step 7 ran with [`CloudflareTask::is_click`].
+    /// Tell it whether step 7 ran with [`CloudflareTask::is_click`]. A
+    /// challenge page without a Turnstile sends only the payloads of steps 2
+    /// and 3.
     pub const SMALL_FLOW: Self = Self(8);
     /// Step 9: build the final form-encoded submission body for the challenge
     /// flow.
@@ -154,7 +159,8 @@ pub struct CloudflareJsdPage {
 /// - **Metadata**: [`CloudflareStep::UA_VERSION`] (step 1) fetches the
 ///   supported browser UA and Client Hints; [`CloudflareStep::TURNSTILE_VERSION`]
 ///   (step 10) fetches the Turnstile path version.
-/// - **Challenge page**: steps 2, 3, 4, 5, 6, optional 7, 8, 9.
+/// - **Challenge page**: steps 2, 3, then 4, 5, 6 and optional 7 when step 3
+///   names a Turnstile page, then 8 and 9.
 /// - **Standalone Turnstile challenge**: steps 4, 5, 6, optional 7, 8 (step 4
 ///   sends both `action` and `cdata`, an empty string for one the widget does
 ///   not set, instead of `first_flow_data_5s_payload` and `main_body`; step 8
@@ -163,6 +169,11 @@ pub struct CloudflareJsdPage {
 ///
 /// Unset optional fields are omitted from the serialized JSON so shared steps
 /// keep their exact wire shape.
+///
+/// Post the `encodePayload` of steps 2, 4, 6 and 7, and of step 8 on a
+/// challenge page, as the bytes its base64 stands for, with the content type
+/// `application/octet-stream`. Step 9's form and step 11's submission go as
+/// text.
 #[derive(Debug, Clone, PartialEq, Serialize, Default, bon::Builder)]
 #[builder(on(String, into))]
 #[serde(remote = "Self")]
@@ -236,10 +247,14 @@ pub struct CloudflareTask {
     /// Base64-encoded PNG bytes fetched from `png_url` (step 6).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub png_base64: Option<String>,
+    /// The `desc` of that image's `Server-Timing` response header, or empty
+    /// string when it has none (step 6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_timing_desc: Option<String>,
     /// `cf-chl-peek` response header from `token_url`, or empty string when absent (step 6).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ok_token: Option<String>,
-    /// Probe status string formatted as `status_<http_code>` from `status_url` (step 6).
+    /// `cf-chl-request-receipt` response header from `status_url`, or empty string when absent (step 6).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     /// Opaque state `payload` returned by step 4 (steps 6, 8).

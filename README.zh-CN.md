@@ -603,8 +603,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 步骤。这些请求要带上第 1 步返回的请求头，客户端的 TLS 指纹也要和那个浏览器一致。所有步骤共用
 `CloudflareTask`，靠 `step` 区分，builder 要求必须指定：
 
-- challenge 页面走第 2 到 9 步；第 6 步载荷的响应达到 12000 个字符时才需要第 7 步，第 8 步要用
-  `is_click` 说明第 7 步是否跑过。
+- challenge 页面走第 2 到 9 步；第 3 步给出 Turnstile 页面时才走第 4 到 7 步，第 6 步载荷的响应达到
+  12000 个字符时才需要第 7 步，第 8 步要用 `is_click` 说明第 7 步是否跑过。
+- 各步返回的载荷是 base64：提交时发送解码后的原始字节，类型为 `application/octet-stream`。第 9 步的表单和
+  第 11 步的提交内容按文本发送。
 - 独立 Turnstile challenge 先走第 10 步，再按同样的规则走第 4 到 8 步，第 8 步返回 token。第 4 步要同时发
   `action` 和 `cdata`，组件没设置的传空字符串。
 - JSD 或 precursor 页面走第 11 步。

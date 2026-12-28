@@ -1,21 +1,17 @@
 //! The Cloudflare challenge and Turnstile challenge workflows.
 //!
-//! The workflow submodule drives both flows through the caller's session. The
-//! others hold everything that only reads or builds text — addresses, the
-//! challenge page and the script literals in it, and the headers of every
-//! browser-side request — so each one can be tested without a server.
+//! `workflow` holds both flows, laid out as the reference flow `CloudFlare.py`
+//! is; `options` and `urllib` stand in for the Python libraries it calls.
+//! `README.md` in this directory describes the flows and how to keep them in
+//! step with the reference flow.
 
 use std::collections::BTreeMap;
 
-mod address;
-mod browser;
-mod literal;
 mod options;
-mod page;
-mod versions;
+mod urllib;
 mod workflow;
 
-pub(crate) use versions::CloudflareVersions;
+pub(crate) use workflow::CloudflareVersions;
 
 /// How a challenge run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,8 +31,9 @@ pub struct CloudflareClearance {
     pub cookies: BTreeMap<String, String>,
     /// Body of the response to the final submission of a challenge page.
     ///
-    /// Empty for a JSD challenge, and when that submission answered with a
-    /// redirect.
+    /// When that submission answered with a redirect, the response headers as
+    /// a JSON object instead, `location` among them. Empty for a JSD
+    /// challenge.
     pub body: String,
     /// The browser the run presented itself as.
     ///

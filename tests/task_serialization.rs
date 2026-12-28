@@ -715,8 +715,9 @@ fn cloudflare_task_serializes_every_step_wire_shape() -> Result<(), serde_json::
         .step(CloudflareStep::BIG_ARRAY_PAYLOAD)
         .turnstile_first_flow_data_payload(json!({"state": "s5"}))
         .png_base64("iVBORw==")
+        .server_timing_desc("?proto=TCP&rtt=12")
         .ok_token("")
-        .status("status_200")
+        .status("receipt")
         .turnstile_script_payload(json!({"state": "ts-4"}))
         .build();
     assert_eq!(
@@ -725,8 +726,9 @@ fn cloudflare_task_serializes_every_step_wire_shape() -> Result<(), serde_json::
             "step": 6,
             "turnstile_first_flow_data_payload": {"state": "s5"},
             "png_base64": "iVBORw==",
+            "server_timing_desc": "?proto=TCP&rtt=12",
             "ok_token": "",
-            "status": "status_200",
+            "status": "receipt",
             "turnstile_script_payload": {"state": "ts-4"}
         })
     );
