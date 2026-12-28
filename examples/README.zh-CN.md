@@ -12,8 +12,8 @@ cargo run --example recaptcha_v2_task_proxyless
 
 所有示例都使用占位密钥 `YOUR_API_KEY`，运行前替换成你自己的密钥。需要 worker 代理的留了占位符，自行填入。
 
-> 每次运行都会创建一个真实任务并**扣费**，无论 worker 是否成功。reCAPTCHA v2 与
-> hCaptcha 的示例指向厂商自己的 demo 页面，可以直接跑；其余的站点密钥是占位符。
+> 每次运行都会创建一个真实任务。只有成功的任务才扣费，失败或超时的任务稍后会退款。
+> reCAPTCHA v2 与 hCaptcha 的示例指向厂商自己的 demo 页面，可以直接跑；其余的站点密钥是占位符。
 
 ## SDK 本身
 
