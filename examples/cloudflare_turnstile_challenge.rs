@@ -23,9 +23,19 @@ use ezcapsolver::{
     AsyncEzCapSolverClient,
     ext::lkrequest::{self, RedirectPolicy, preset},
 };
+use tracing::Level;
+use tracing_subscriber::{filter::Targets, prelude::*};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Show the SDK's logs, down to every step of the flow. Scoped to this
+    // crate: a global DEBUG also turns on the HTTP stack's own output. Raise it
+    // to `Level::TRACE` to add request and response bodies.
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(Targets::new().with_target("ezcapsolver", Level::DEBUG))
+        .init();
+
     // Your own lkrequest client. Its fingerprint has to match the Chrome
     // version in the User-Agent the service names: Chrome 157 here.
     let http = lkrequest::Client::builder()
