@@ -266,3 +266,61 @@ async fn a_block_page_is_reported_as_a_ban() -> TestResult {
     api.assert_async().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn an_unusable_proxy_stays_out_of_the_error() -> TestResult {
+    let mut server = Server::new_async().await;
+    let target = server.mock("GET", "/signup").expect(0).create_async().await;
+    let client = client(&server)?;
+
+    for proxy in [
+        "http://someuser:hunter2@proxy.example.com:badport",
+        "http://proxy.example.com:8080:someuser:hunter2",
+        "someuser:hunter2@proxy.example.com:8080",
+        // lkrequest would take these, with someuser for the host and 12345 for the port.
+        "http://someuser:12345/x@proxy.example.com:8080",
+        "http://someuser:12345?x@proxy.example.com:8080",
+        "http://someuser:12345#x@proxy.example.com:8080",
+        r"http://someuser:12345\x@proxy.example.com:8080",
+        "socks5://someuser:12345/x@proxy.example.com:1080",
+    ] {
+        let mut challenge = challenge(&server);
+        challenge.proxy = Some(proxy.to_owned());
+
+        let result = client.solve_data_dome_challenge(&challenge).await;
+
+        assert!(matches!(result, Err(Error::DataDome(_))), "{result:?}");
+        // Debug renders the source errors as well.
+        let rendered = format!("{result:?}");
+        for secret in ["someuser", "hunter2", "12345"] {
+            assert!(!rendered.contains(secret), "{rendered}");
+        }
+    }
+    target.assert_async().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_usable_proxy_is_dialed() -> TestResult {
+    let server = Server::new_async().await;
+    let client = client(&server)?;
+
+    for proxy in [
+        "http://someuser:hunter2@127.0.0.1:1/",
+        "http://someuser:p%2Fw%23@127.0.0.1:1",
+        // Only an http URL reads a backslash as a slash.
+        r"socks5://someuser:hun\ter2@127.0.0.1:1",
+    ] {
+        let mut challenge = challenge(&server);
+        challenge.proxy = Some(proxy.to_owned());
+
+        let result = client.solve_data_dome_challenge(&challenge).await;
+
+        // Nothing listens there, so the request fails instead of the proxy check.
+        assert!(
+            matches!(result, Err(Error::BrowserRequest(_))),
+            "{proxy}: {result:?}"
+        );
+    }
+    Ok(())
+}

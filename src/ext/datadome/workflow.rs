@@ -2,9 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use lkrequest::{Session, session::RequestBuilder};
+use lkrequest::{Session, proxy::ProxyConfig, session::RequestBuilder};
 use tracing::{debug, info};
-use url::Url;
+use url::{Position, Url};
 
 use super::{
     DataDomeChallenge, DataDomeOutcome,
@@ -48,8 +48,8 @@ impl AsyncEzCapSolverClient {
     /// - [`Error::DataDomeBlocked`] when DataDome banned the IP; retry through
     ///   a different proxy.
     /// - [`Error::DataDome`] when the flow cannot go on: an unusable
-    ///   `target_url` or `user_agent`, a challenge without a script, or a
-    ///   submission DataDome did not accept.
+    ///   `target_url`, `user_agent` or `proxy`, a challenge without a script,
+    ///   or a submission DataDome did not accept.
     /// - [`Error::BrowserRequest`] when a request to the protected site or to
     ///   DataDome fails.
     /// - Any error of the API calls, as from
@@ -194,7 +194,7 @@ impl Browser {
             .build();
         let mut session = client.session();
         if let Some(proxy) = &challenge.proxy {
-            session = session.proxy(proxy);
+            session = session.proxy_config(parse_proxy(proxy)?);
         }
         Ok(Self {
             session: session.build(),
@@ -273,6 +273,31 @@ async fn send(request: RequestBuilder) -> Result<String> {
 fn parse_url(url: &str, what: &str) -> Result<Url> {
     Url::parse(url)
         .map_err(|error| Error::DataDome(format!("{what} `{url}` is not a valid URL: {error}")))
+}
+
+/// Parses the proxy of a run.
+///
+/// The error leaves out the parser's reason, which quotes the whole URL,
+/// password included. Given the URL itself, the session builder would keep that
+/// same reason for the first request to fail with.
+fn parse_proxy(proxy: &str) -> Result<ProxyConfig> {
+    match ProxyConfig::parse(proxy) {
+        Ok(config) if !credentials_cut_short(proxy) => Ok(config),
+        _ => Err(Error::DataDome(
+            "the proxy is not usable; use protocol://username:password@host:port and \
+             percent-encode special characters in the credentials"
+                .to_owned(),
+        )),
+    }
+}
+
+/// Whether an unescaped character in the credentials of a proxy URL ended its
+/// host part early, which leaves the `@` behind the port.
+///
+/// lkrequest then takes the username for the host and the digits the password
+/// starts with for the port, and names both when the connection fails.
+fn credentials_cut_short(proxy: &str) -> bool {
+    Url::parse(proxy).is_ok_and(|url| url[Position::AfterPort..].contains('@'))
 }
 
 /// The error for a page DataDome serves to a banned visitor.
