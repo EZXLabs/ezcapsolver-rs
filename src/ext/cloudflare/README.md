@@ -29,8 +29,8 @@ names and in the same order, so the two can be read side by side:
   `headers!` macro, which writes a header dict as the reference flow does, and
   the client methods that keep and renew the answers of steps 1 and 10.
 - Then come the reference methods, from `get_support_ua_version` to
-  `solve_turnstile_challenge`, with `required()`, `has_error_code()` and
-  `page_error()` after `post_to_ez`. The client methods
+  `solve_turnstile_challenge`, with `required()`, `has_error_code()`,
+  `page_error()` and `is_site_path()` after `post_to_ez`. The client methods
   `solve_cloudflare_challenge` and `solve_cloudflare_turnstile_challenge` stand
   where the reference flow's `solve_cloudflare_challenge` and `solve_turnstile`
   do, and `gen_turnstile_random_value` is `GenTurnstileRandomValue`.
@@ -122,6 +122,14 @@ bug.
   answer that is not ready, fails the step. The reference flow posts with
   `verify=False` and only treats `errorId` 1 as a failure.
 - `get_iframe_token` is not ported: the reference flow never calls it.
+- Requests stay on the page's site. The script address and the history path a
+  challenge page names must be paths on the site (`is_site_path()`), and the
+  `main.js` redirect of a JSD page is followed only when it leads to the
+  page's own `scheme://netloc`; anything else fails the run before the request
+  is sent. The reference flow appends the script address to the site as text
+  and follows the redirect anywhere, so a hostile page can aim the caller's
+  session at another host, an internal one included, and the reply goes on to
+  step 2 or 11. Keep these checks when you follow a new reference version.
 - Error messages are the SDK's own. Task fields go out in `CloudflareTask`
   order, which JSON ignores.
 
@@ -178,15 +186,17 @@ Keep to these rules:
 
 The workflows have no tests: they follow the reference flow, which changes
 often, and tests of its headers, steps and waits would fail with every new
-version.
+version. `tests/ext_cloudflare_workflow.rs` only checks what the SDK adds: that
+requests stay on the page's site.
 
-CI still formats, lints, documents and builds this directory with the `cf`
-feature, so a change must pass:
+CI still formats, lints, documents, tests and builds this directory with the
+`cf` feature, so a change must pass:
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo doc --no-deps --all-features
+cargo nextest run --all-features --no-tests pass
 cargo check --lib --no-default-features --features cf
 ```
 
