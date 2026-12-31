@@ -15,6 +15,9 @@
 //!   client and its clones; the reference flow asks for both when it is built.
 //! - [`post_to_ez`] runs a step through the client, and [`required`] checks
 //!   that its answer holds a field the next step needs.
+//! - [`is_site_path`] keeps the addresses a challenge page names on the page's
+//!   site, and [`scrawl_jsd_page`] follows its redirect only within the site;
+//!   the reference flow requests them wherever they point.
 //!
 //! The client methods are the entry points. Python's `urllib.parse`, `json5`
 //! and `json.dumps`, which the reference flow calls, are the `urllib` and
@@ -626,6 +629,21 @@ fn page_error(detail: &str) -> Error {
     Error::Cloudflare(format!("challenge page: {detail}"))
 }
 
+/// Whether an address a challenge page names is a path on the page's own site.
+///
+/// The flow appends both addresses to the site as text, so each must start
+/// with a single `/`. Anything else moves the address off the site: `@host`
+/// turns the site into userinfo, `.suffix` or `suffix` extends its host, and
+/// `:port` changes its port. A leading `//` or `/\` would name another host to
+/// any URL resolver, such as a browser's, and so would one hidden behind a tab
+/// or a newline, which URL parsers drop.
+fn is_site_path(address: &str) -> bool {
+    address.starts_with('/')
+        && !address.starts_with("//")
+        && !address.starts_with("/\\")
+        && !address.contains(['\t', '\n', '\r'])
+}
+
 /// Reads a challenge page into the `main_body` the steps take
 /// (`scrape_5s_first_page`).
 ///
@@ -672,6 +690,7 @@ fn scrape_5s_first_page(html: &str, domain_full: &str) -> Result<CloudflareMainB
     // The first string literal `pattern` captures after the options object.
     // The search starts at `options_end` inside the whole script rather than
     // in a slice, so a word boundary there still sees the text before it.
+    // The address must be a path on the page's own site; see `is_site_path`.
     let read_address = |pattern: &Regex, what: &str| -> Result<String> {
         let address_match = pattern
             .captures_at(&script, options_end)
@@ -681,6 +700,9 @@ fn scrape_5s_first_page(html: &str, domain_full: &str) -> Result<CloudflareMainB
             .map_err(|error| page_error(&format!("{what} cannot be read: {error}")))?;
         if address.is_empty() {
             return Err(page_error(&format!("{what} is empty")));
+        }
+        if !is_site_path(&address) {
+            return Err(page_error(&format!("{what} is not a path on the site")));
         }
         Ok(address)
     };
@@ -761,8 +783,8 @@ fn required_option<'a>(options: &'a IndexMap<String, OptionValue>, key: &str) ->
 ///
 /// The parameters are read by fixed markers rather than a parser, as the
 /// reference flow does, so the same pages pass and fail. `main.js` answers
-/// with a redirect to the script itself, which is followed. `domain` is the
-/// page's `scheme://netloc`.
+/// with a redirect to the script itself, which is followed when it stays on
+/// the page's site. `domain` is the page's `scheme://netloc`.
 async fn scrawl_jsd_page(
     session: &BrowserSession<'_>,
     page_html: &str,
@@ -846,6 +868,16 @@ async fn scrawl_jsd_page(
             "the {script_kind} script redirect `{location}` is not a valid URL: {error}"
         ))
     })?;
+    // Follow only a redirect that stays on the page's site: one anywhere else
+    // could aim the session at any host, internal ones included, and hand what
+    // answers to step 11. Comparing text needs no second URL parser to agree
+    // with lkrequest's: whatever authority a parser reads, it ends no later
+    // than the slash after `domain`, which both addresses share.
+    if !redirect_url.starts_with(&format!("{domain}/")) {
+        return Err(Error::Cloudflare(format!(
+            "the {script_kind} script redirects off the site's origin"
+        )));
+    }
     let redirected_response = get_script_response(&redirect_url).await?;
     Ok(CloudflareJsdPage {
         params_r: params_r.to_owned(),
@@ -939,7 +971,8 @@ impl AsyncEzCapSolverClient {
     ///
     /// - [`Error::Cloudflare`] when the flow cannot go on: an unusable
     ///   `website_url`, a page or a step answer missing what the next step
-    ///   needs, or a submission Cloudflare did not accept.
+    ///   needs, a page or script redirect pointing off the site, or a
+    ///   submission Cloudflare did not accept.
     /// - [`Error::CloudflareBrowserRequest`] when a request through `session`
     ///   fails.
     /// - Any error of the API calls, as from
